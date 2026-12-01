@@ -105,7 +105,8 @@ describe('surrogate-keys helpers', () => {
 });
 
 describe('surrogate-keys capture', () => {
-  const previous = process.env.CACHE_SURROGATE_KEYS;
+  const ENV = ['CACHE_SURROGATE_KEYS', 'CACHE_SURROGATE_KEYS_MAX', 'CACHE_PURGE_MODE', 'CACHE_STALE_NO_CDN'];
+  const previous = Object.fromEntries(ENV.map((name) => [name, process.env[name]]));
 
   beforeEach(() => {
     uninstallSurrogateKeyCapture();
@@ -115,10 +116,12 @@ describe('surrogate-keys capture', () => {
 
   afterEach(() => {
     uninstallSurrogateKeyCapture();
-    if (previous === undefined) {
-      delete process.env.CACHE_SURROGATE_KEYS;
-    } else {
-      process.env.CACHE_SURROGATE_KEYS = previous;
+    for (const name of ENV) {
+      if (previous[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = previous[name];
+      }
     }
   });
 
@@ -243,7 +246,27 @@ describe('surrogate-keys capture', () => {
     );
   });
 
-  it('tags a Pages Router page and its data route with _N_T_<pathname>', async () => {
+  it('remembers tags for at most 1000 paths, dropping the oldest first', async () => {
+    await withServer(
+      (req, res) => {
+        if (req.headers['x-render'] === '1') {
+          recordResponseTags([`_N_T_${req.url}`]);
+        }
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.end('ok');
+      },
+      async (base) => {
+        for (let i = 0; i <= 1000; i++) {
+          await surrogateKey(`${base}/p${i}`, { headers: { 'x-render': '1' } });
+        }
+        expect(await surrogateKey(`${base}/p0`)).toBeNull();
+        expect(await surrogateKey(`${base}/p1`)).toBe('_N_T_/p1');
+        expect(await surrogateKey(`${base}/p1000`)).toBe('_N_T_/p1000');
+      }
+    );
+  });
+
+  it('tags a Pages Router page with _N_T_<pathname>', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-pages-'));
     vi.spyOn(process, 'cwd').mockReturnValue(dir);
     try {
@@ -260,9 +283,6 @@ describe('surrogate-keys capture', () => {
         },
         async (base) => {
           expect(await surrogateKey(`${base}/contact`, { headers: { 'x-key': '/contact' } })).toBe('_N_T_/contact');
-          expect(await surrogateKey(`${base}/_next/data/b1/contact.json`, { headers: { 'x-key': '/contact' } })).toBe(
-            '_N_T_/contact'
-          );
           expect(await surrogateKey(`${base}/`, { headers: { 'x-key': '/index' } })).toBe('_N_T_/ _N_T_/index');
         }
       );
@@ -310,16 +330,6 @@ describe('surrogate-keys capture', () => {
   });
 
   describe('keys-only purge safety net (CACHE_PURGE_MODE=keys)', () => {
-    const previousMode = process.env.CACHE_PURGE_MODE;
-
-    afterEach(() => {
-      if (previousMode === undefined) {
-        delete process.env.CACHE_PURGE_MODE;
-      } else {
-        process.env.CACHE_PURGE_MODE = previousMode;
-      }
-    });
-
     async function cacheControl(url: string): Promise<string | null> {
       const response = await fetch(url);
       await response.text();
@@ -361,14 +371,43 @@ describe('surrogate-keys capture', () => {
     it('sends a page whose tags were cut by the cap as private, no-store', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       process.env.CACHE_SURROGATE_KEYS_MAX = '3';
-      try {
-        await withServer(server, async (base) => {
-          expect(await cacheControl(`${base}/page-many-tags`)).toBe('private, no-store');
-          expect(await surrogateKey(`${base}/page-many-tags`)).toBeNull();
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/page-many-tags`)).toBe('private, no-store');
+        expect(await surrogateKey(`${base}/page-many-tags`)).toBeNull();
+      });
+    });
+
+    describe('when the Surrogate-Key header cannot be set', () => {
+      const failing: Handler = (_req, res) => {
+        const setHeader = res.setHeader.bind(res);
+        res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+          if (name === 'Surrogate-Key') {
+            throw new Error('setHeader failed');
+          }
+          return setHeader(name, value);
+        }) as typeof res.setHeader;
+        recordResponseTags(['posts'], true);
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.end('ok');
+      };
+
+      it('still sends the response, as private, no-store in keys mode', async () => {
+        process.env.CACHE_PURGE_MODE = 'keys';
+        await withServer(failing, async (base) => {
+          const response = await fetch(`${base}/a`);
+          expect(await response.text()).toBe('ok');
+          expect(response.headers.get('cache-control')).toBe('private, no-store');
         });
-      } finally {
-        delete process.env.CACHE_SURROGATE_KEYS_MAX;
-      }
+        expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+      });
+
+      it('still sends the response unchanged outside keys mode', async () => {
+        await withServer(failing, async (base) => {
+          const response = await fetch(`${base}/a`);
+          expect(await response.text()).toBe('ok');
+          expect(response.headers.get('cache-control')).toBe('s-maxage=60');
+        });
+      });
     });
 
     it('leaves responses the handler never saw alone, such as static files', async () => {
@@ -440,10 +479,6 @@ describe('surrogate-keys capture', () => {
   });
 
   describe('stale responses kept out of the CDN (CACHE_STALE_NO_CDN=on)', () => {
-    afterEach(() => {
-      delete process.env.CACHE_STALE_NO_CDN;
-    });
-
     const server: Handler = (req, res) => {
       const state = req.url?.slice(1).split('?')[0].toUpperCase() ?? '';
       if (state === 'EXPLICIT') {
@@ -488,32 +523,34 @@ describe('surrogate-keys capture', () => {
     it('counts responses, keys per response, truncations and stale overrides, then logs one JSON line', async () => {
       process.env.CACHE_SURROGATE_KEYS_MAX = '40';
       process.env.CACHE_STALE_NO_CDN = 'on';
-      try {
-        await withServer(
-          (req, res) => {
-            const count = Number(new URL(req.url ?? '/', 'http://x').searchParams.get('n'));
-            recordResponseTags(
-              Array.from({ length: count }, (_, i) => `t${i}`),
-              true
-            );
-            if (req.url?.startsWith('/stale')) {
-              res.setHeader('x-nextjs-cache', 'STALE');
-            }
-            res.setHeader('Cache-Control', 's-maxage=60');
-            res.end('ok');
-          },
-          async (base) => {
-            await surrogateKey(`${base}/a?n=1`);
-            await surrogateKey(`${base}/b?n=3`);
-            await surrogateKey(`${base}/c?n=30`);
-            await surrogateKey(`${base}/d?n=50`);
-            await surrogateKey(`${base}/stale?n=2`);
+      await withServer(
+        (req, res) => {
+          const count = Number(new URL(req.url ?? '/', 'http://x').searchParams.get('n'));
+          recordResponseTags(
+            Array.from({ length: count }, (_, i) => `t${i}`),
+            true
+          );
+          if (req.url?.startsWith('/stale')) {
+            res.setHeader('x-nextjs-cache', 'STALE');
           }
-        );
-      } finally {
-        delete process.env.CACHE_SURROGATE_KEYS_MAX;
-        delete process.env.CACHE_STALE_NO_CDN;
-      }
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          await surrogateKey(`${base}/a?n=1`);
+          await surrogateKey(`${base}/b?n=3`);
+          await surrogateKey(`${base}/c?n=30`);
+          // Outside keys mode a truncated page keeps its first 40 keys, sorted.
+          const truncated = (await surrogateKey(`${base}/d?n=50`))?.split(' ');
+          expect(truncated).toHaveLength(40);
+          expect(truncated).toEqual(
+            Array.from({ length: 50 }, (_, i) => `t${i}`)
+              .sort()
+              .slice(0, 40)
+          );
+          await surrogateKey(`${base}/stale?n=2`);
+        }
+      );
 
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       try {

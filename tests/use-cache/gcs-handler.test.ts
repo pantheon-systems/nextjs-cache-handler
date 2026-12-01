@@ -39,6 +39,14 @@ import { streamToBytes } from '../../src/utils/stream-serialization.js';
 // Mock fetch for edge cache
 vi.stubGlobal('fetch', vi.fn());
 
+/** Tags `run` records for the current response's Surrogate-Key, as inside an HTTP request. */
+async function recordedTags(run: () => Promise<unknown>): Promise<string[]> {
+  const state = (globalThis as any)[Symbol.for('@pantheon-systems/nextjs-cache-handler/surrogate-keys')];
+  const context = { tags: new Set<string>(), route: false };
+  await state.storage.run(context, run);
+  return [...context.tags].sort();
+}
+
 // Helper to create a test stream
 function createTestStream(data: Uint8Array): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
@@ -322,6 +330,31 @@ describe('UseCacheGcsHandler', () => {
       const result = await handler.get('own', []);
 
       expect(Array.from(await streamToBytes(result!.value))).toEqual([4, 5]);
+    });
+
+    describe('Surrogate-Key tags', () => {
+      it('records the entry tags on set()', async () => {
+        const handler = new UseCacheGcsHandler();
+        const tags = await recordedTags(() => handler.set('k', Promise.resolve(createTestEntry({ tags: ['post-1'] }))));
+        expect(tags).toEqual(['post-1']);
+      });
+
+      it('records the entry and soft tags on a GCS hit, then on a memory hit', async () => {
+        mockFile.exists.mockResolvedValue([true]);
+        mockFile.download.mockResolvedValue([Buffer.from(storedJson())]);
+        const handler = new UseCacheGcsHandler();
+
+        expect(await recordedTags(() => handler.get('k', ['_N_T_/blog']))).toEqual(['_N_T_/blog', 'tag1']);
+
+        mockFile.exists.mockRejectedValue(new Error('GCS must not be read'));
+        expect(await recordedTags(() => handler.get('k', ['_N_T_/blog']))).toEqual(['_N_T_/blog', 'tag1']);
+      });
+
+      it('records nothing on a miss', async () => {
+        mockFile.exists.mockResolvedValue([false]);
+        const handler = new UseCacheGcsHandler();
+        expect(await recordedTags(() => handler.get('missing', ['_N_T_/blog']))).toEqual([]);
+      });
     });
 
     describe('revalidations the route cache handler learned from other instances', () => {

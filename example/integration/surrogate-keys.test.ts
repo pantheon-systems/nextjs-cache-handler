@@ -153,6 +153,20 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     })
   })
 
+  // Control for S8: without the preload, requests in flight before Next loads the handler go untagged.
+  describe('cold start without the preload', () => {
+    let server: Server
+
+    afterAll(() => stop(server))
+
+    it('leaves requests in flight while the server starts untagged', async () => {
+      server = await start(3304, { CACHE_SURROGATE_KEYS: 'on' })
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => get(`${server.base}/skey/isr?boot=${i}`)))
+      const tagged = responses.filter((response) => keysOf(response).includes('_N_T_/skey/isr'))
+      expect(tagged.length).toBeLessThan(10)
+    })
+  })
+
   describe('cold start with the NODE_OPTIONS preload (S8)', () => {
     let server: Server
 
