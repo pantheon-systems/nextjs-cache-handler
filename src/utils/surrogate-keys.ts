@@ -249,6 +249,11 @@ function pathnameOf(request: IncomingMessage): string {
   return end === -1 ? url : url.slice(0, end);
 }
 
+/** Next's image optimizer (`<basePath>/_next/image`), which sends x-nextjs-cache but never has tags. */
+function isImageOptimizerPath(pathname: string): boolean {
+  return pathname === '/_next/image' || pathname.endsWith('/_next/image');
+}
+
 function remember(pathname: string, tags: Set<string>): void {
   if (tags.size === 0) {
     return;
@@ -298,8 +303,9 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
     return;
   }
   if (tags.length === 0) {
-    // Static files have no tags by design; Next marks every route response with x-nextjs-cache.
-    if ((context.route || headerOf(response, args, 'x-nextjs-cache') !== undefined) && isKeysOnlyPurge()) {
+    // Static files and optimized images have no tags by design; Next marks every route response with x-nextjs-cache.
+    const sharedRender = headerOf(response, args, 'x-nextjs-cache') !== undefined && !isImageOptimizerPath(pathname);
+    if ((context.route || sharedRender) && isKeysOnlyPurge()) {
       overrideNoStore(response, args, pathname, 'no tags captured');
     }
     return;

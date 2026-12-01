@@ -480,6 +480,24 @@ describe('surrogate-keys capture', () => {
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
     });
 
+    it('leaves optimized images alone, which carry x-nextjs-cache but never tags', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const image: Handler = (_req, res) => {
+        res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
+        res.setHeader('X-Nextjs-Cache', 'HIT');
+        res.end('img');
+      };
+      await withServer(image, async (base) => {
+        expect(await cacheControl(`${base}/_next/image?url=%2Fa.png&w=64&q=75`)).toBe(
+          'public, max-age=60, must-revalidate'
+        );
+        expect(await cacheControl(`${base}/docs/_next/image?url=%2Fa.png&w=64&q=75`)).toBe(
+          'public, max-age=60, must-revalidate'
+        );
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+    });
+
     it('sends a cacheable response whose request started before capture loaded as private, no-store', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       uninstallSurrogateKeyCapture();
