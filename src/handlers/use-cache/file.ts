@@ -4,6 +4,7 @@ import type { UseCacheEntry, UseCacheHandler, UseCacheStats, UseCacheEntryInfo }
 import { serializeUseCacheEntry, deserializeUseCacheEntry } from '../../utils/stream-serialization.js';
 import { getBuildStore } from './build-store.js';
 import { createLogger } from '../../utils/logger.js';
+import { recordResponseTags } from '../../utils/surrogate-keys.js';
 import { safeJoin } from '../../utils/path-safety.js';
 import { toObjectName } from '../../utils/object-names.js';
 import { getCacheGenerationId, isBuildPhase } from '../../utils/build-detection.js';
@@ -160,6 +161,7 @@ export class UseCacheFileHandler implements UseCacheHandler {
       }
 
       log.debug(`HIT: ${cacheKey}`);
+      recordResponseTags([...(entry.tags ?? []), ...(softTags ?? [])]);
 
       return entry;
     } catch (error) {
@@ -183,6 +185,7 @@ export class UseCacheFileHandler implements UseCacheHandler {
     try {
       // CRITICAL: Await the pending entry
       const entry = await pendingEntry;
+      recordResponseTags(entry.tags);
 
       // An empty tags list is normal for a function without cacheTag(), and is also what
       // Next.js sends when it drops the tags (https://github.com/vercel/next.js/issues/78864).

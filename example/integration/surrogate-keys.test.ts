@@ -1,0 +1,167 @@
+/**
+ * Surrogate-Key capture (SITE-6374) in real `next start` processes, for the SITE-6373 scenarios.
+ * Runs only with SURROGATE_KEYS_INTEGRATION set, as its own step after the main suite, because
+ * it builds the same app and two builds in one directory can't run at once.
+ */
+
+import { spawn, type ChildProcess } from 'child_process'
+import * as fs from 'fs/promises'
+import * as path from 'path'
+
+const describeWhenEnabled = process.env.SURROGATE_KEYS_INTEGRATION ? describe : describe.skip
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+interface Server {
+  base: string
+  process: ChildProcess
+}
+
+/** Runs `npm run <script>` and resolves once it exits 0. */
+function run(script: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('npm', ['run', script], { stdio: 'inherit', env: { ...process.env, NODE_ENV: 'production' } })
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`npm run ${script} exited ${code}`))))
+  })
+}
+
+/** Starts `next start` and resolves as soon as it prints Ready, so the first requests hit a cold server. */
+function start(port: number, env: Record<string, string | undefined>): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('npm', ['run', 'start', '--', '-p', String(port)], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+      env: { ...process.env, NODE_ENV: 'production', CACHE_SURROGATE_KEYS: undefined, ...env },
+    })
+    const timeout = setTimeout(() => reject(new Error(`next start on ${port} timed out`)), 60_000)
+    child.stdout?.on('data', (data) => {
+      if (String(data).includes('Ready')) {
+        clearTimeout(timeout)
+        resolve({ base: `http://localhost:${port}`, process: child })
+      }
+    })
+    child.stderr?.on('data', (data) => console.error(`[next ${port}]`, String(data)))
+    child.on('error', reject)
+  })
+}
+
+async function stop(server: Server | undefined): Promise<void> {
+  if (!server?.process.pid) return
+  const closed = new Promise((resolve) => server.process.on('close', resolve))
+  try {
+    process.kill(-server.process.pid, 'SIGTERM')
+  } catch (err: any) {
+    if (err.code !== 'ESRCH') throw err
+  }
+  await Promise.race([closed, sleep(5000)])
+}
+
+async function get(url: string): Promise<Response> {
+  const response = await fetch(url)
+  await response.text()
+  return response
+}
+
+const keysOf = (response: Response): string[] => response.headers.get('surrogate-key')?.split(' ') ?? []
+
+describeWhenEnabled('Surrogate-Key capture in next start', () => {
+  const preload = path.join(
+    process.cwd(),
+    'node_modules',
+    '@pantheon-systems',
+    'nextjs-cache-handler',
+    'dist',
+    'utils',
+    'surrogate-keys.js'
+  )
+  let buildId: string
+
+  beforeAll(async () => {
+    await run('build')
+    buildId = (await fs.readFile(path.join(process.cwd(), '.next', 'BUILD_ID'), 'utf8')).trim()
+  }, 300_000)
+
+  describe('with CACHE_SURROGATE_KEYS=on', () => {
+    let server: Server
+
+    beforeAll(async () => {
+      server = await start(3301, { CACHE_SURROGATE_KEYS: 'on', CACHE_STALE_NO_CDN: 'on' })
+      // Warm up: the cache handler loads during the first request (boot gap, tested below).
+      await get(`${server.base}/skey/isr?warm=1`)
+    })
+
+    afterAll(() => stop(server))
+
+    it('puts an ISR page’s implicit tags in Surrogate-Key (S1-S3)', async () => {
+      const keys = keysOf(await get(`${server.base}/skey/isr`))
+      expect(keys).toEqual(expect.arrayContaining(['_N_T_/skey/isr', '_N_T_/skey/isr/page', '_N_T_/layout']))
+    })
+
+    it('sends no Surrogate-Key on a response the CDN cannot cache', async () => {
+      const response = await get(`${server.base}/skey/dynamic`)
+      expect(response.headers.get('cache-control')).toMatch(/private|no-store|no-cache/)
+      expect(response.headers.get('surrogate-key')).toBeNull()
+    })
+
+    it('tags a page on its very first render (S6) and gives concurrent requests only their own tags (S4)', async () => {
+      const ids = Array.from({ length: 20 }, (_, i) => `c${i}`)
+      const responses = await Promise.all(ids.map((id) => get(`${server.base}/skey/item/${id}`)))
+      responses.forEach((response, i) => {
+        const items = keysOf(response).filter((key) => /^_N_T_\/skey\/item\/c\d+$/.test(key))
+        expect(items).toEqual([`_N_T_/skey/item/${ids[i]}`])
+      })
+    })
+
+    it('tags all 40 requests that share one render (S5)', async () => {
+      const responses = await Promise.all(
+        Array.from({ length: 40 }, (_, i) => get(`${server.base}/skey/item/shared?s5=${i}`))
+      )
+      const tagged = responses.filter((response) => keysOf(response).includes('_N_T_/skey/item/shared'))
+      expect(tagged).toHaveLength(40)
+    })
+
+    it('tags a Pages Router page and its data route with _N_T_<pathname>', async () => {
+      expect(keysOf(await get(`${server.base}/skey-pages`))).toEqual(['_N_T_/skey-pages'])
+      expect(keysOf(await get(`${server.base}/_next/data/${buildId}/skey-pages.json`))).toEqual(['_N_T_/skey-pages'])
+    })
+
+    it('keeps a stale response out of the CDN with CACHE_STALE_NO_CDN=on', async () => {
+      await get(`${server.base}/skey/stale`)
+      await sleep(1500)
+      const response = await get(`${server.base}/skey/stale`)
+      expect(response.headers.get('x-nextjs-cache')).toBe('STALE')
+      expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate')
+    })
+  })
+
+  describe('with the switch off', () => {
+    let server: Server
+
+    beforeAll(async () => {
+      server = await start(3302, {})
+      await get(`${server.base}/skey/isr?warm=1`)
+    })
+
+    afterAll(() => stop(server))
+
+    it('sends no Surrogate-Key and leaves Cache-Control as Next set it', async () => {
+      const response = await get(`${server.base}/skey/isr`)
+      expect(response.headers.get('surrogate-key')).toBeNull()
+      expect(response.headers.get('cache-control')).toMatch(/s-maxage=60/)
+    })
+  })
+
+  describe('cold start with the NODE_OPTIONS preload (S8)', () => {
+    let server: Server
+
+    afterAll(() => stop(server))
+
+    it('tags all 10 requests in flight while the server starts', async () => {
+      await fs.access(preload)
+      server = await start(3303, { CACHE_SURROGATE_KEYS: 'on', NODE_OPTIONS: `--import ${preload}` })
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => get(`${server.base}/skey/isr?boot=${i}`)))
+      const tagged = responses.filter((response) => keysOf(response).includes('_N_T_/skey/isr'))
+      expect(tagged).toHaveLength(10)
+    })
+  })
+})

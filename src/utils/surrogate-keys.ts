@@ -1,0 +1,448 @@
+/**
+ * Puts each response's Next.js cache tags in a `Surrogate-Key` header, so the CDN can purge
+ * by tag (SITE-6374). Enabled with CACHE_SURROGATE_KEYS=on, read per request. Also keeps
+ * stale responses out of the CDN with CACHE_STALE_NO_CDN=on.
+ *
+ * Node publishes `http.server.request.start` synchronously before it calls the server's
+ * request listener. The subscriber opens a per-request context there with
+ * AsyncLocalStorage.enterWith, so the handler's get()/set() calls for that request can
+ * record tags into it, and wraps the response's writeHead to set the header.
+ *
+ * Known gap: the subscriber exists only once this module is loaded, so requests that
+ * start before Next loads the cache handler get no header. Preloading this module with
+ * NODE_OPTIONS=--import closes it. As a backstop in keys-only purge mode, writeHead is also
+ * wrapped on ServerResponse.prototype, which reaches those in-flight responses, and a
+ * cacheable one is sent as `private, no-store`.
+ */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import diagnosticsChannel from 'node:diagnostics_channel';
+import { ServerResponse } from 'node:http';
+import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
+import { createLogger } from './logger.js';
+
+const log = createLogger('SurrogateKeys');
+
+const CHANNEL = 'http.server.request.start';
+const HEADER = 'Surrogate-Key';
+/** Bound on the pathname → tags map used for shared renders. */
+const RECENT_LIMIT = 1000;
+/** Longest tag kept; Next.js's own limit for a tag (NEXT_CACHE_TAG_MAX_LENGTH). */
+const MAX_TAG_LENGTH = 256;
+export const DEFAULT_SURROGATE_KEYS_MAX = 700;
+/** How often the metrics summary line is logged. */
+const METRICS_INTERVAL_MS = 60_000;
+/** Upper bounds of the keys-per-response histogram buckets. */
+const KEYS_BUCKETS = [1, 5, 10, 25, 50, 100, 250, 500, 1000];
+
+/** Counts since the last summary line. */
+export interface SurrogateKeyMetrics {
+  /** Responses sent with a Surrogate-Key header. */
+  responsesWithKeys: number;
+  /** Responses per number of keys, by bucket upper bound (`le5`: 2 to 5 keys). */
+  keysPerResponse: Record<string, number>;
+  /** Responses whose tag list was cut by CACHE_SURROGATE_KEYS_MAX. */
+  truncations: number;
+  /** Cacheable responses sent as `private, no-store` because they could not be purged by key. */
+  noStoreOverrides: number;
+  /** Stale responses sent as `max-age=0` (CACHE_STALE_NO_CDN). */
+  staleKeptOutOfCdn: number;
+}
+
+function emptyMetrics(): SurrogateKeyMetrics {
+  return { responsesWithKeys: 0, keysPerResponse: {}, truncations: 0, noStoreOverrides: 0, staleKeptOutOfCdn: 0 };
+}
+
+interface RequestTags {
+  tags: Set<string>;
+  /** A page, route handler or Pages Router entry was looked up or stored for this request. */
+  route: boolean;
+}
+
+interface CaptureState {
+  storage: AsyncLocalStorage<RequestTags>;
+  /** Most recent tags seen per pathname, for requests that shared another request's render. */
+  recent: Map<string, string[]>;
+  subscriber: ((message: unknown) => void) | null;
+  metrics: SurrogateKeyMetrics;
+  metricsTimer: NodeJS.Timeout | null;
+  /** Responses that got a per-request context; the prototype wrapper skips them. */
+  captured: WeakSet<ServerResponse>;
+  /** ServerResponse.prototype.writeHead before the boot-gap wrapper, while it is installed. */
+  originalWriteHead: ServerResponse['writeHead'] | null;
+}
+
+// Next can load this package more than once (cacheHandler, cacheHandlers, bundled copies):
+// every copy must share one storage and one subscriber.
+const STATE_KEY = Symbol.for('@pantheon-systems/nextjs-cache-handler/surrogate-keys');
+
+function getState(): CaptureState {
+  const holder = globalThis as unknown as Record<symbol, CaptureState | undefined>;
+  holder[STATE_KEY] ??= {
+    storage: new AsyncLocalStorage<RequestTags>(),
+    recent: new Map(),
+    subscriber: null,
+    metrics: emptyMetrics(),
+    metricsTimer: null,
+    captured: new WeakSet(),
+    originalWriteHead: null,
+  };
+  return holder[STATE_KEY];
+}
+
+export function isSurrogateKeyCaptureEnabled(): boolean {
+  return process.env.CACHE_SURROGATE_KEYS === 'on';
+}
+
+/** Most keys per response, from CACHE_SURROGATE_KEYS_MAX (at least 1). */
+export function resolveSurrogateKeysMax(raw: string | undefined = process.env.CACHE_SURROGATE_KEYS_MAX): number {
+  const parsed = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
+  return Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : DEFAULT_SURROGATE_KEYS_MAX;
+}
+
+/** Purging by key alone (SITE-6376): a cacheable response the keys can't reach must not be stored. */
+function isKeysOnlyPurge(): boolean {
+  return process.env.CACHE_PURGE_MODE === 'keys';
+}
+
+/** Counts since the last summary line. */
+export function getSurrogateKeyMetrics(): SurrogateKeyMetrics {
+  return getState().metrics;
+}
+
+/**
+ * Logs one JSON line with the counts since the last one, for Grafana Loki or Cloud Logging,
+ * and starts a new count. Nothing is logged when nothing happened.
+ */
+export function flushSurrogateKeyMetrics(): SurrogateKeyMetrics | null {
+  const state = getState();
+  const metrics = state.metrics;
+  state.metrics = emptyMetrics();
+  if (!metrics.responsesWithKeys && !metrics.truncations && !metrics.noStoreOverrides && !metrics.staleKeptOutOfCdn) {
+    return null;
+  }
+  console.log(
+    JSON.stringify({
+      severity: 'INFO',
+      message: 'nextjs-cache-handler surrogate-key metrics',
+      logger: 'SurrogateKeys',
+      intervalSeconds: METRICS_INTERVAL_MS / 1000,
+      ...metrics,
+    })
+  );
+  return metrics;
+}
+
+function countKeys(count: number): void {
+  const { metrics } = getState();
+  const bound = KEYS_BUCKETS.find((max) => count <= max);
+  const bucket = bound === undefined ? `gt${KEYS_BUCKETS[KEYS_BUCKETS.length - 1]}` : `le${bound}`;
+  metrics.responsesWithKeys++;
+  metrics.keysPerResponse[bucket] = (metrics.keysPerResponse[bucket] ?? 0) + 1;
+}
+
+/**
+ * Records `tags` against the HTTP request currently being handled, if any. `route` marks a
+ * page, route handler or Pages Router entry, which always has tags once captured.
+ */
+export function recordResponseTags(tags: Iterable<string> | undefined | null, route = false): void {
+  const context = getState().storage.getStore();
+  if (!context) {
+    return;
+  }
+  context.route ||= route;
+  if (!tags) {
+    return;
+  }
+  for (const tag of tags) {
+    if (tag) {
+      context.tags.add(tag);
+    }
+  }
+}
+
+const IMPLICIT_TAG_PREFIX = '_N_T_';
+const OUT_OF_CLASS_CHAR = /[^\t\x20-\x7e]/;
+const OUT_OF_CLASS_RUN = /[^\t\x20-\x7e]+/g;
+
+/** Copy of Next 16's encodeCacheTag (server/lib/encode-cache-tag.ts); Next 15 has none to import. */
+function encodeCacheTag(tag: string): string {
+  return OUT_OF_CLASS_CHAR.test(tag) ? tag.replace(OUT_OF_CLASS_RUN, (run) => encodeURIComponent(run)) : tag;
+}
+
+/**
+ * The implicit tags for a Pages Router page, which Next gives App Router pages only:
+ * `_N_T_<path>` spelled as Next 16's revalidatePath spells it, `/` and `/index` for the home page.
+ */
+export function pagesRouterTags(pagePath: string): string[] {
+  const tag = `${IMPLICIT_TAG_PREFIX}${encodeCacheTag(pagePath.replace(/\/$/, '') || '/')}`;
+  if (tag === `${IMPLICIT_TAG_PREFIX}/` || tag === `${IMPLICIT_TAG_PREFIX}/index`) {
+    return [`${IMPLICIT_TAG_PREFIX}/`, `${IMPLICIT_TAG_PREFIX}/index`];
+  }
+  return [tag];
+}
+
+/** Tags carried in a cached route entry's `x-next-cache-tags` header. */
+export function tagsFromHeaders(headers: unknown): string[] {
+  const header = (headers as Record<string, unknown> | undefined)?.['x-next-cache-tags'];
+  return typeof header === 'string' && header ? header.split(',') : [];
+}
+
+/**
+ * Surrogate-Key tokens for `tags`: drops empty, whitespace, comma, control-character and
+ * over-long tags, dedupes, sorts and caps at `max`. Tags pass through unencoded, because the
+ * purge sends the same string; hashing is tenant-router's job.
+ */
+export function surrogateKeysFor(
+  tags: Iterable<string>,
+  max: number = resolveSurrogateKeysMax()
+): { keys: string[]; truncated: boolean } {
+  const unique = new Set<string>();
+  for (const tag of tags) {
+    // eslint-disable-next-line no-control-regex
+    if (tag && tag.length <= MAX_TAG_LENGTH && !/[\s,\u0000-\u001f\u007f]/.test(tag)) {
+      unique.add(tag);
+    }
+  }
+  const sorted = [...unique].sort();
+  return { keys: sorted.slice(0, max), truncated: sorted.length > max };
+}
+
+/** Whether a Cache-Control value lets a shared cache store the response: s-maxage, or public with max-age. */
+export function isCdnCacheable(cacheControl: string | undefined): boolean {
+  if (!cacheControl) {
+    return false;
+  }
+  const value = cacheControl.toLowerCase();
+  if (/\b(private|no-store|no-cache)\b/.test(value)) {
+    return false;
+  }
+  return /\bs-maxage=\s*[1-9]/.test(value) || (/\bpublic\b/.test(value) && /\bmax-age=\s*[1-9]/.test(value));
+}
+
+function headerValue(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    return value.join(', ');
+  }
+  return value === undefined || value === null ? undefined : String(value);
+}
+
+/** Cache-Control from writeHead's own headers argument, else from headers already set. */
+function cacheControlOf(response: ServerResponse, args: unknown[]): string | undefined {
+  return headerOf(response, args, 'cache-control');
+}
+
+function pathnameOf(request: IncomingMessage): string {
+  const url = request.url ?? '/';
+  const end = url.search(/[?#]/);
+  return end === -1 ? url : url.slice(0, end);
+}
+
+function remember(pathname: string, tags: Set<string>): void {
+  if (tags.size === 0) {
+    return;
+  }
+  const { recent } = getState();
+  recent.delete(pathname);
+  recent.set(pathname, [...tags]);
+  if (recent.size > RECENT_LIMIT) {
+    recent.delete(recent.keys().next().value as string);
+  }
+}
+
+/** Replaces Cache-Control on the response and in writeHead's own headers argument, if it has one. */
+function setCacheControl(response: ServerResponse, args: unknown[], value: string): void {
+  response.setHeader('Cache-Control', value);
+  const headers = args.find((arg) => arg && typeof arg === 'object') as OutgoingHttpHeaders | string[] | undefined;
+  if (Array.isArray(headers)) {
+    for (let i = 0; i + 1 < headers.length; i += 2) {
+      if (String(headers[i]).toLowerCase() === 'cache-control') {
+        headers[i + 1] = value;
+      }
+    }
+  } else if (headers) {
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === 'cache-control') {
+        headers[name] = value;
+      }
+    }
+  }
+}
+
+function overrideNoStore(response: ServerResponse, args: unknown[], pathname: string, reason: string): void {
+  setCacheControl(response, args, 'private, no-store');
+  getState().metrics.noStoreOverrides++;
+  log.warn(`${pathname}: sent as private, no-store (${reason}), so the CDN keeps no copy it can't purge by key`);
+}
+
+function setSurrogateKey(request: IncomingMessage, response: ServerResponse, context: RequestTags, args: unknown[]) {
+  if (response.headersSent) {
+    return;
+  }
+  const pathname = pathnameOf(request);
+  // A request that shared another request's render recorded no tags itself.
+  const tags = context.tags.size > 0 ? [...context.tags] : (getState().recent.get(pathname) ?? []);
+  remember(pathname, context.tags);
+  if (!isCdnCacheable(cacheControlOf(response, args))) {
+    return;
+  }
+  if (tags.length === 0) {
+    // Static files and other responses the handler never saw have no tags by design.
+    if (context.route && isKeysOnlyPurge()) {
+      overrideNoStore(response, args, pathname, 'no tags captured');
+    }
+    return;
+  }
+  const { keys, truncated } = surrogateKeysFor([
+    ...(headerValue(response.getHeader(HEADER))?.split(/\s+/) ?? []),
+    ...tags,
+  ]);
+  if (truncated) {
+    getState().metrics.truncations++;
+    if (isKeysOnlyPurge()) {
+      overrideNoStore(response, args, pathname, `more than ${keys.length} tags`);
+      return;
+    }
+    log.warn(`${pathname}: ${HEADER} truncated to ${keys.length} keys`);
+  }
+  if (keys.length > 0) {
+    response.setHeader(HEADER, keys.join(' '));
+    countKeys(keys.length);
+    log.debug(`${pathname}: ${HEADER} with ${keys.length} keys`);
+  }
+}
+
+function onRequestStart(message: unknown): void {
+  if (!isSurrogateKeyCaptureEnabled()) {
+    return;
+  }
+  const { request, response } = message as { request: IncomingMessage; response: ServerResponse };
+  const context: RequestTags = { tags: new Set(), route: false };
+  getState().storage.enterWith(context);
+  getState().captured.add(response);
+
+  const writeHead = response.writeHead;
+  response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+    try {
+      setSurrogateKey(request, this, context, args.slice(1));
+    } catch (error) {
+      log.warn('Could not set Surrogate-Key:', error);
+    }
+    return (writeHead as (...a: unknown[]) => ServerResponse).apply(this, args);
+  } as typeof response.writeHead;
+
+  // Tags recorded after the headers went out (Next 15 calls set() after responding)
+  // still help the next request for this path that shares a render.
+  response.once('finish', () => remember(pathnameOf(request), context.tags));
+}
+
+/** A response header, from writeHead's own headers argument, else from headers already set. */
+function headerOf(response: ServerResponse, args: unknown[], name: string): string | undefined {
+  const headers = args.find((arg) => arg && typeof arg === 'object') as OutgoingHttpHeaders | string[] | undefined;
+  if (Array.isArray(headers)) {
+    for (let i = 0; i + 1 < headers.length; i += 2) {
+      if (String(headers[i]).toLowerCase() === name) {
+        return headers[i + 1];
+      }
+    }
+  } else if (headers) {
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === name) {
+        return headerValue(value);
+      }
+    }
+  }
+  return headerValue(response.getHeader(name));
+}
+
+/**
+ * CACHE_STALE_NO_CDN=on: a stale entry Next serves while it regenerates (x-nextjs-cache: STALE)
+ * goes out as `public, max-age=0, must-revalidate`, so the CDN never stores a page already
+ * known to be stale, as Netlify does. Off by default: it raises origin load for SWR pages.
+ */
+function keepStaleOutOfCdn(response: ServerResponse, args: unknown[]): void {
+  if (
+    process.env.CACHE_STALE_NO_CDN !== 'on' ||
+    !['GET', 'HEAD'].includes(response.req?.method ?? '') ||
+    headerOf(response, args, 'x-nextjs-cache') !== 'STALE' ||
+    !isCdnCacheable(headerOf(response, args, 'cache-control'))
+  ) {
+    return;
+  }
+  setCacheControl(response, args, 'public, max-age=0, must-revalidate');
+  getState().metrics.staleKeptOutOfCdn++;
+  log.debug(`${pathnameOf(response.req)}: stale response kept out of the CDN`);
+}
+
+/** Boot-gap backstop: a response whose request started before the subscriber existed. */
+function onUncapturedWriteHead(response: ServerResponse, args: unknown[]): void {
+  if (
+    !isSurrogateKeyCaptureEnabled() ||
+    !isKeysOnlyPurge() ||
+    getState().captured.has(response) ||
+    response.headersSent ||
+    !isCdnCacheable(cacheControlOf(response, args))
+  ) {
+    return;
+  }
+  overrideNoStore(
+    response,
+    args,
+    response.req ? pathnameOf(response.req) : '?',
+    'request started before capture loaded'
+  );
+}
+
+function wrapPrototypeWriteHead(state: CaptureState): void {
+  if (state.originalWriteHead) {
+    return;
+  }
+  const original = ServerResponse.prototype.writeHead;
+  state.originalWriteHead = original;
+  ServerResponse.prototype.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+    try {
+      onUncapturedWriteHead(this, args.slice(1));
+      keepStaleOutOfCdn(this, args.slice(1));
+    } catch (error) {
+      log.warn('Could not check a response before its headers:', error);
+    }
+    return (original as (...a: unknown[]) => ServerResponse).apply(this, args);
+  } as ServerResponse['writeHead'];
+}
+
+/**
+ * Subscribes to the request-start channel once per process. The switch is checked per
+ * request, so a module preloaded before CACHE_SURROGATE_KEYS is set still captures once it is.
+ */
+export function installSurrogateKeyCapture(): void {
+  const state = getState();
+  if (!state.subscriber) {
+    state.subscriber = onRequestStart;
+    diagnosticsChannel.subscribe(CHANNEL, onRequestStart);
+  }
+  wrapPrototypeWriteHead(state);
+  if (!state.metricsTimer) {
+    state.metricsTimer = setInterval(flushSurrogateKeyMetrics, METRICS_INTERVAL_MS);
+    state.metricsTimer.unref();
+  }
+}
+
+/** For tests: removes the subscriber and the prototype wrapper, and forgets remembered tags. */
+export function uninstallSurrogateKeyCapture(): void {
+  const state = getState();
+  if (state.subscriber) {
+    diagnosticsChannel.unsubscribe(CHANNEL, state.subscriber);
+    state.subscriber = null;
+  }
+  if (state.originalWriteHead) {
+    ServerResponse.prototype.writeHead = state.originalWriteHead;
+    state.originalWriteHead = null;
+  }
+  if (state.metricsTimer) {
+    clearInterval(state.metricsTimer);
+    state.metricsTimer = null;
+  }
+  state.recent.clear();
+  state.metrics = emptyMetrics();
+}
+
+installSurrogateKeyCapture();

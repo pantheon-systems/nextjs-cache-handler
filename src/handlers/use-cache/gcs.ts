@@ -12,6 +12,7 @@ import { getTagRevalidation } from '../../utils/tags-manifest.js';
 import { toObjectName } from '../../utils/object-names.js';
 import { resolveTagsRefreshIntervalMs } from '../../utils/shared-revalidations.js';
 import { createLogger } from '../../utils/logger.js';
+import { recordResponseTags } from '../../utils/surrogate-keys.js';
 import { getEnvironmentPrefix } from '../../utils/environment-prefix.js';
 import { getCacheGenerationId, isBuildPhase } from '../../utils/build-detection.js';
 import {
@@ -441,6 +442,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       const entry = deserializeUseCacheEntry(remembered);
       if (!this.isExpired(entry)) {
         log.debug(`HIT (memory): ${cacheKey}`);
+        recordResponseTags([...(entry.tags ?? []), ...(softTags ?? [])]);
         return entry;
       }
       this.memory.delete(cacheKey);
@@ -492,6 +494,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
 
       log.debug(`HIT: ${cacheKey}`);
       this.memory.set(cacheKey, stored, data.length);
+      recordResponseTags([...(entry.tags ?? []), ...(softTags ?? [])]);
 
       return entry;
     } catch (error) {
@@ -518,6 +521,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     try {
       // CRITICAL: Await the pending entry
       const entry = await pendingEntry;
+      recordResponseTags(entry.tags);
 
       // An empty tags list is normal for a function without cacheTag(), and is also what
       // Next.js sends when it drops the tags (https://github.com/vercel/next.js/issues/78864).
