@@ -198,8 +198,8 @@ export function surrogateKeysFor(
 ): { keys: string[]; truncated: boolean } {
   const unique = new Set<string>();
   for (const tag of tags) {
-    // eslint-disable-next-line no-control-regex
-    if (tag && tag.length <= MAX_TAG_LENGTH && !/[\s,\u0000-\u001f\u007f]/.test(tag)) {
+    // Printable ASCII only: setHeader throws on anything above U+00FF.
+    if (tag && tag.length <= MAX_TAG_LENGTH && /^[\x21-\x2b\x2d-\x7e]+$/.test(tag)) {
       unique.add(tag);
     }
   }
@@ -286,8 +286,8 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
     return;
   }
   if (tags.length === 0) {
-    // Static files and other responses the handler never saw have no tags by design.
-    if (context.route && isKeysOnlyPurge()) {
+    // Static files have no tags by design; Next marks every route response with x-nextjs-cache.
+    if ((context.route || headerOf(response, args, 'x-nextjs-cache') !== undefined) && isKeysOnlyPurge()) {
       overrideNoStore(response, args, pathname, 'no tags captured');
     }
     return;
@@ -311,6 +311,17 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
   }
 }
 
+/** Keys mode: a cacheable response whose Surrogate-Key could not be set must not be stored. */
+function failClosed(response: ServerResponse, args: unknown[], pathname: string): void {
+  try {
+    if (isKeysOnlyPurge() && !response.headersSent && isCdnCacheable(cacheControlOf(response, args))) {
+      overrideNoStore(response, args, pathname, 'Surrogate-Key could not be set');
+    }
+  } catch (error) {
+    log.warn('Could not mark the response no-store:', error);
+  }
+}
+
 function onRequestStart(message: unknown): void {
   if (!isSurrogateKeyCaptureEnabled()) {
     return;
@@ -326,6 +337,7 @@ function onRequestStart(message: unknown): void {
       setSurrogateKey(request, this, context, args.slice(1));
     } catch (error) {
       log.warn('Could not set Surrogate-Key:', error);
+      failClosed(this, args.slice(1), pathnameOf(request));
     }
     return (writeHead as (...a: unknown[]) => ServerResponse).apply(this, args);
   } as typeof response.writeHead;

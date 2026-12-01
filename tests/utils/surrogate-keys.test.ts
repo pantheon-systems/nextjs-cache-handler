@@ -56,7 +56,7 @@ describe('surrogate-keys helpers', () => {
   });
 
   it('drops invalid tags, dedupes and sorts', () => {
-    const tags = ['posts', '_N_T_/blog', 'a b', 'a,b', 'a\tb', 'a\u0001b', 'a\u007fb', '', 'x'.repeat(257), 'posts'];
+    const tags = ['posts', '_N_T_/blog', 'caf\u00e9', '\u65e5\u672c', 'a b', 'a,b', 'a\tb', 'a\u0001b', 'a\u007fb', '', 'x'.repeat(257), 'posts'];
     expect(surrogateKeysFor(tags)).toEqual({ keys: ['_N_T_/blog', 'posts'], truncated: false });
     expect(surrogateKeysFor(['x'.repeat(256)]).keys).toEqual(['x'.repeat(256)]);
   });
@@ -252,7 +252,8 @@ describe('surrogate-keys capture', () => {
       await handler.set('/index', page, {} as any);
       await withServer(
         async (req, res) => {
-          await handler.get(req.headers['x-key'] as string, { kind: 'PAGES', isFallback: false } as any);
+          const key = ['/contact', '/index'].find((k) => k === req.headers['x-key']) ?? '';
+          await handler.get(key, { kind: 'PAGES', isFallback: false } as any);
           res.setHeader('Cache-Control', 's-maxage=60');
           res.end('ok');
         },
@@ -296,6 +297,9 @@ describe('surrogate-keys capture', () => {
           true
         );
       }
+      if (req.url === '/follower') {
+        res.setHeader('x-nextjs-cache', 'HIT');
+      }
       if (req.url === '/explicit') {
         recordResponseTags([], true);
         res.writeHead(200, { 'Cache-Control': 's-maxage=60' });
@@ -311,8 +315,9 @@ describe('surrogate-keys capture', () => {
         expect(await cacheControl(`${base}/page-no-tags`)).toBe('private, no-store');
         expect(await cacheControl(`${base}/explicit`)).toBe('private, no-store');
         expect(await surrogateKey(`${base}/page-no-tags`)).toBeNull();
+        expect(await cacheControl(`${base}/follower`)).toBe('private, no-store');
       });
-      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(3);
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(4);
     });
 
     it('sends a page whose tags were cut by the cap as private, no-store', async () => {
