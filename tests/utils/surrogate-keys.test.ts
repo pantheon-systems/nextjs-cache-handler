@@ -18,6 +18,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { FileCacheHandler } from '../../src/handlers/file.js';
+import { UseCacheFileHandler } from '../../src/handlers/use-cache/file.js';
 
 type Handler = (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> | void;
 
@@ -267,6 +268,43 @@ describe('surrogate-keys capture', () => {
       );
     } finally {
       vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("tags a response with a 'use cache' entry's tags when it is stored and when it is read", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-use-cache-'));
+    try {
+      const handler = new UseCacheFileHandler({ cacheDir: dir });
+      const entry = () => ({
+        value: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('v'));
+            controller.close();
+          },
+        }),
+        tags: ['post-1'],
+        stale: 60,
+        timestamp: Date.now(),
+        expire: 3600,
+        revalidate: 300,
+      });
+      await withServer(
+        async (req, res) => {
+          if (req.url === '/set') {
+            await handler.set('fn', Promise.resolve(entry()));
+          } else {
+            await handler.get('fn', ['_N_T_/blog']);
+          }
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          expect(await surrogateKey(`${base}/set`)).toBe('post-1');
+          expect(await surrogateKey(`${base}/get`)).toBe('_N_T_/blog post-1');
+        }
+      );
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
