@@ -169,7 +169,7 @@ describe('surrogate-keys capture', () => {
         await delay(Math.random() * 20);
         recordResponseTags([`tag-${id}`]);
         res.setHeader('Cache-Control', 's-maxage=60');
-        res.end(String(id));
+        res.end('ok');
       },
       async (base) => {
         const ids = Array.from({ length: 40 }, (_, i) => i);

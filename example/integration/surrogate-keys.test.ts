@@ -74,11 +74,9 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     'utils',
     'surrogate-keys.js'
   )
-  let buildId: string
 
   beforeAll(async () => {
     await run('build')
-    buildId = (await fs.readFile(path.join(process.cwd(), '.next', 'BUILD_ID'), 'utf8')).trim()
   }, 300_000)
 
   describe('with CACHE_SURROGATE_KEYS=on', () => {
@@ -121,7 +119,11 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     })
 
     it('tags a Pages Router page and its data route with _N_T_<pathname>', async () => {
-      expect(keysOf(await get(`${server.base}/skey-pages`))).toEqual(['_N_T_/skey-pages'])
+      const page = await fetch(`${server.base}/skey-pages`)
+      // The build ID from the page itself, for its data route.
+      const buildId = /"buildId":"([\w-]+)"/.exec(await page.text())?.[1]
+      expect(keysOf(page)).toEqual(['_N_T_/skey-pages'])
+      expect(buildId).toBeDefined()
       expect(keysOf(await get(`${server.base}/_next/data/${buildId}/skey-pages.json`))).toEqual(['_N_T_/skey-pages'])
     })
 
