@@ -627,9 +627,10 @@ export abstract class BaseCacheHandler {
         tags: Object.freeze(tags),
       };
 
-      await this.writeCacheEntry(cacheKey, cacheHandlerValue, cacheType);
-
+      // Before the write: the response's headers can go out while the write is pending.
       this.recordRouteTags(cacheKey, cacheHandlerValue);
+
+      await this.writeCacheEntry(cacheKey, cacheHandlerValue, cacheType);
 
       if (tags.length > 0) {
         await this.updateTagsMapping(cacheKey, tags);

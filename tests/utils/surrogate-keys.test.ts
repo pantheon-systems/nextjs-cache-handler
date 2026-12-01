@@ -50,15 +50,31 @@ describe('surrogate-keys helpers', () => {
   it('treats only shared-cacheable Cache-Control values as cacheable', () => {
     expect(isCdnCacheable('s-maxage=60, stale-while-revalidate=31535940')).toBe(true);
     expect(isCdnCacheable('public, max-age=300')).toBe(true);
-    expect(isCdnCacheable('max-age=300')).toBe(false);
+    // Shared caches store max-age responses without `public` (RFC 9111 3).
+    expect(isCdnCacheable('max-age=300')).toBe(true);
+    expect(isCdnCacheable('public, s-maxage=0, max-age=300')).toBe(false);
+    expect(isCdnCacheable('max-age=0, stale-while-revalidate=60')).toBe(false);
     expect(isCdnCacheable('private, no-cache, no-store, max-age=0, must-revalidate')).toBe(false);
     expect(isCdnCacheable('s-maxage=0')).toBe(false);
     expect(isCdnCacheable(undefined)).toBe(false);
   });
 
   it('drops invalid tags, dedupes and sorts', () => {
-    const tags = ['posts', '_N_T_/blog', 'caf\u00e9', '\u65e5\u672c', 'a b', 'a,b', 'a\tb', 'a\u0001b', 'a\u007fb', '', 'x'.repeat(257), 'posts'];
-    expect(surrogateKeysFor(tags)).toEqual({ keys: ['_N_T_/blog', 'posts'], truncated: false });
+    const tags = [
+      'posts',
+      '_N_T_/blog',
+      'caf\u00e9',
+      '\u65e5\u672c',
+      'a b',
+      'a,b',
+      'a\tb',
+      'a\u0001b',
+      'a\u007fb',
+      '',
+      'x'.repeat(257),
+      'posts',
+    ];
+    expect(surrogateKeysFor(tags)).toEqual({ keys: ['_N_T_/blog', 'posts'], truncated: false, dropped: 8 });
     expect(surrogateKeysFor(['x'.repeat(256)]).keys).toEqual(['x'.repeat(256)]);
   });
 
@@ -68,8 +84,8 @@ describe('surrogate-keys helpers', () => {
   });
 
   it('caps the keys and reports truncation', () => {
-    expect(surrogateKeysFor(['c', 'a', 'b'], 2)).toEqual({ keys: ['a', 'b'], truncated: true });
-    expect(surrogateKeysFor(['a', 'b'], 2)).toEqual({ keys: ['a', 'b'], truncated: false });
+    expect(surrogateKeysFor(['c', 'a', 'b'], 2)).toEqual({ keys: ['a', 'b'], truncated: true, dropped: 0 });
+    expect(surrogateKeysFor(['a', 'b'], 2)).toEqual({ keys: ['a', 'b'], truncated: false, dropped: 0 });
   });
 
   it('reads the cap from CACHE_SURROGATE_KEYS_MAX', () => {
@@ -292,6 +308,41 @@ describe('surrogate-keys capture', () => {
     }
   });
 
+  it('tags a response sent while the entry Next just stored is still being written', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-set-'));
+    vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    try {
+      const handler = new FileCacheHandler({} as any);
+      const writes: Array<() => void> = [];
+      vi.spyOn(handler as any, 'writeCacheEntry').mockImplementation(
+        () => new Promise<void>((resolve) => writes.push(resolve))
+      );
+      const page = {
+        kind: 'APP_PAGE',
+        html: '<p>hi</p>',
+        rscData: undefined,
+        headers: { 'x-next-cache-tags': '_N_T_/blog,posts' },
+        status: 200,
+      } as any;
+      await withServer(
+        async (_req, res) => {
+          const stored = handler.set('/blog', page, {} as any);
+          await delay(20);
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+          writes.forEach((finish) => finish());
+          await stored;
+        },
+        async (base) => {
+          expect(await surrogateKey(`${base}/blog`)).toBe('_N_T_/blog posts');
+        }
+      );
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("tags a response with a 'use cache' entry's tags when it is stored and when it is read", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-use-cache-'));
     try {
@@ -339,6 +390,8 @@ describe('surrogate-keys capture', () => {
     const server: Handler = (req, res) => {
       if (req.url === '/page-no-tags') {
         recordResponseTags([], true);
+      } else if (req.url === '/page-invalid-tag') {
+        recordResponseTags(['posts', 'my tag'], true);
       } else if (req.url === '/page-many-tags') {
         recordResponseTags(
           Array.from({ length: 5 }, (_, i) => `t${i}`),
@@ -375,6 +428,15 @@ describe('surrogate-keys capture', () => {
         expect(await cacheControl(`${base}/page-many-tags`)).toBe('private, no-store');
         expect(await surrogateKey(`${base}/page-many-tags`)).toBeNull();
       });
+    });
+
+    it('sends a page with a tag that is not valid as a key as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/page-invalid-tag`)).toBe('private, no-store');
+        expect(await surrogateKey(`${base}/page-invalid-tag`)).toBeNull();
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(2);
     });
 
     describe('when the Surrogate-Key header cannot be set', () => {
@@ -472,6 +534,7 @@ describe('surrogate-keys capture', () => {
         await withServer(server, async (base) => {
           expect(await cacheControl(`${base}/page-no-tags`)).toBe('s-maxage=60');
           expect(await cacheControl(`${base}/page-many-tags`)).toBe('s-maxage=60');
+          expect(await surrogateKey(`${base}/page-invalid-tag`)).toBe('posts');
         });
       }
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);

@@ -190,24 +190,34 @@ export function tagsFromHeaders(headers: unknown): string[] {
 /**
  * Surrogate-Key tokens for `tags`: drops empty, whitespace, comma, control-character and
  * over-long tags, dedupes, sorts and caps at `max`. Tags pass through unencoded, because the
- * purge sends the same string; hashing is tenant-router's job.
+ * purge sends the same string; hashing is tenant-router's job. `dropped` counts the
+ * non-empty tags left out as invalid.
  */
 export function surrogateKeysFor(
   tags: Iterable<string>,
   max: number = resolveSurrogateKeysMax()
-): { keys: string[]; truncated: boolean } {
+): { keys: string[]; truncated: boolean; dropped: number } {
   const unique = new Set<string>();
+  let dropped = 0;
   for (const tag of tags) {
+    if (!tag) {
+      continue;
+    }
     // Printable ASCII only: setHeader throws on anything above U+00FF.
-    if (tag && tag.length <= MAX_TAG_LENGTH && /^[\x21-\x2b\x2d-\x7e]+$/.test(tag)) {
+    if (tag.length <= MAX_TAG_LENGTH && /^[\x21-\x2b\x2d-\x7e]+$/.test(tag)) {
       unique.add(tag);
+    } else {
+      dropped++;
     }
   }
   const sorted = [...unique].sort();
-  return { keys: sorted.slice(0, max), truncated: sorted.length > max };
+  return { keys: sorted.slice(0, max), truncated: sorted.length > max, dropped };
 }
 
-/** Whether a Cache-Control value lets a shared cache store the response: s-maxage, or public with max-age. */
+/**
+ * Whether a Cache-Control value lets a shared cache store the response: a positive s-maxage, or
+ * without s-maxage a positive max-age, which shared caches honour without `public` (RFC 9111 3).
+ */
 export function isCdnCacheable(cacheControl: string | undefined): boolean {
   if (!cacheControl) {
     return false;
@@ -216,7 +226,9 @@ export function isCdnCacheable(cacheControl: string | undefined): boolean {
   if (/\b(private|no-store|no-cache)\b/.test(value)) {
     return false;
   }
-  return /\bs-maxage=\s*[1-9]/.test(value) || (/\bpublic\b/.test(value) && /\bmax-age=\s*[1-9]/.test(value));
+  const sMaxAge = /\bs-maxage=\s*"?(\d+)/.exec(value);
+  const maxAge = sMaxAge ?? /(?:^|[\s,])max-age=\s*"?(\d+)/.exec(value);
+  return maxAge !== null && Number(maxAge[1]) > 0;
 }
 
 function headerValue(value: unknown): string | undefined {
@@ -292,10 +304,17 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
     }
     return;
   }
-  const { keys, truncated } = surrogateKeysFor([
+  const { keys, truncated, dropped } = surrogateKeysFor([
     ...(headerValue(response.getHeader(HEADER))?.split(/\s+/) ?? []),
     ...tags,
   ]);
+  if (dropped > 0) {
+    if (isKeysOnlyPurge()) {
+      overrideNoStore(response, args, pathname, `${dropped} tags not valid as keys`);
+      return;
+    }
+    log.warn(`${pathname}: ${dropped} tags not valid as ${HEADER} keys were left out`);
+  }
   if (truncated) {
     getState().metrics.truncations++;
     if (isKeysOnlyPurge()) {
