@@ -11,8 +11,8 @@
  * Known gap: the subscriber exists only once this module is loaded, so requests that
  * start before Next loads the cache handler get no header. Preloading this module with
  * NODE_OPTIONS=--import closes it. As a backstop in keys-only purge mode, writeHead is also
- * wrapped on ServerResponse.prototype, which reaches those in-flight responses, and a
- * cacheable one is sent as `private, no-store`.
+ * wrapped on ServerResponse.prototype and on the responses in flight when this module loads,
+ * and a cacheable one is sent as `private, no-store`.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import diagnosticsChannel from 'node:diagnostics_channel';
@@ -54,8 +54,6 @@ function emptyMetrics(): SurrogateKeyMetrics {
 
 interface RequestTags {
   tags: Set<string>;
-  /** A page, route handler or Pages Router entry was looked up or stored for this request. */
-  route: boolean;
 }
 
 interface CaptureState {
@@ -67,6 +65,8 @@ interface CaptureState {
   metricsTimer: NodeJS.Timeout | null;
   /** Responses that got a per-request context; the prototype wrapper skips them. */
   captured: WeakSet<ServerResponse>;
+  /** Responses already in flight at load whose writeHead was wrapped. */
+  inFlight: WeakSet<ServerResponse>;
   /** ServerResponse.prototype.writeHead before the boot-gap wrapper, while it is installed. */
   originalWriteHead: ServerResponse['writeHead'] | null;
 }
@@ -84,6 +84,7 @@ function getState(): CaptureState {
     metrics: emptyMetrics(),
     metricsTimer: null,
     captured: new WeakSet(),
+    inFlight: new WeakSet(),
     originalWriteHead: null,
   };
   return holder[STATE_KEY];
@@ -140,17 +141,10 @@ function countKeys(count: number): void {
   metrics.keysPerResponse[bucket] = (metrics.keysPerResponse[bucket] ?? 0) + 1;
 }
 
-/**
- * Records `tags` against the HTTP request currently being handled, if any. `route` marks a
- * page, route handler or Pages Router entry, which always has tags once captured.
- */
-export function recordResponseTags(tags: Iterable<string> | undefined | null, route = false): void {
+/** Records `tags` against the HTTP request currently being handled, if any. */
+export function recordResponseTags(tags: Iterable<string> | undefined | null): void {
   const context = getState().storage.getStore();
-  if (!context) {
-    return;
-  }
-  context.route ||= route;
-  if (!tags) {
+  if (!context || !tags) {
     return;
   }
   for (const tag of tags) {
@@ -254,6 +248,11 @@ function isImageOptimizerPath(pathname: string): boolean {
   return pathname === '/_next/image' || pathname.endsWith('/_next/image');
 }
 
+/** Build output and optimized images: no tags by design, and a new build purges them. */
+function hasNoTagsByDesign(pathname: string): boolean {
+  return pathname.includes('/_next/static/') || isImageOptimizerPath(pathname);
+}
+
 function remember(pathname: string, tags: Set<string>): void {
   if (tags.size === 0) {
     return;
@@ -303,9 +302,7 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
     return;
   }
   if (tags.length === 0) {
-    // Static files and optimized images have no tags by design; Next marks every route response with x-nextjs-cache.
-    const sharedRender = headerOf(response, args, 'x-nextjs-cache') !== undefined && !isImageOptimizerPath(pathname);
-    if ((context.route || sharedRender) && isKeysOnlyPurge()) {
+    if (isKeysOnlyPurge() && !hasNoTagsByDesign(pathname)) {
       overrideNoStore(response, args, pathname, 'no tags captured');
     }
     return;
@@ -352,7 +349,7 @@ function onRequestStart(message: unknown): void {
     return;
   }
   const { request, response } = message as { request: IncomingMessage; response: ServerResponse };
-  const context: RequestTags = { tags: new Set(), route: false };
+  const context: RequestTags = { tags: new Set() };
   getState().storage.enterWith(context);
   getState().captured.add(response);
 
@@ -401,6 +398,7 @@ function keepStaleOutOfCdn(response: ServerResponse, args: unknown[]): void {
     process.env.CACHE_STALE_NO_CDN !== 'on' ||
     !['GET', 'HEAD'].includes(response.req?.method ?? '') ||
     headerOf(response, args, 'x-nextjs-cache') !== 'STALE' ||
+    isImageOptimizerPath(pathnameOf(response.req)) ||
     !isCdnCacheable(headerOf(response, args, 'cache-control'))
   ) {
     return;
@@ -421,12 +419,39 @@ function onUncapturedWriteHead(response: ServerResponse, args: unknown[]): void 
   ) {
     return;
   }
-  overrideNoStore(
-    response,
-    args,
-    response.req ? pathnameOf(response.req) : '?',
-    'request started before capture loaded'
-  );
+  const pathname = response.req ? pathnameOf(response.req) : '?';
+  if (!hasNoTagsByDesign(pathname)) {
+    overrideNoStore(response, args, pathname, 'request started before capture loaded');
+  }
+}
+
+/**
+ * Wraps writeHead on the responses already in flight. Next's compression saves each
+ * response's writeHead when the request starts, so the prototype wrapper never runs for them.
+ */
+function wrapInFlightResponses(state: CaptureState): void {
+  const handles = (process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.() ?? [];
+  for (const handle of handles) {
+    const response = (handle as { _httpMessage?: unknown } | null)?._httpMessage;
+    if (
+      !(response instanceof ServerResponse) ||
+      response.headersSent ||
+      state.captured.has(response) ||
+      state.inFlight.has(response)
+    ) {
+      continue;
+    }
+    state.inFlight.add(response);
+    const writeHead = response.writeHead;
+    response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
+      try {
+        onUncapturedWriteHead(this, args.slice(1));
+      } catch (error) {
+        log.warn('Could not check a response before its headers:', error);
+      }
+      return (writeHead as (...a: unknown[]) => ServerResponse).apply(this, args);
+    } as ServerResponse['writeHead'];
+  }
 }
 
 function wrapPrototypeWriteHead(state: CaptureState): void {
@@ -457,6 +482,11 @@ export function installSurrogateKeyCapture(): void {
     diagnosticsChannel.subscribe(CHANNEL, onRequestStart);
   }
   wrapPrototypeWriteHead(state);
+  try {
+    wrapInFlightResponses(state);
+  } catch (error) {
+    log.warn('Could not check the responses in flight:', error);
+  }
   if (!state.metricsTimer) {
     state.metricsTimer = setInterval(flushSurrogateKeyMetrics, METRICS_INTERVAL_MS);
     state.metricsTimer.unref();

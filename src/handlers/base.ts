@@ -412,16 +412,20 @@ export abstract class BaseCacheHandler {
 
   /** Records a page, route handler or Pages Router entry's tags for the current response's Surrogate-Key. */
   private recordRouteTags(cacheKey: string, entry: CacheHandlerValue): void {
-    const value = entry.value as { kind?: string; headers?: unknown } | null;
-    if (!value || !ROUTE_KINDS.has(value.kind ?? '')) {
+    const value = (entry.value ?? null) as { kind?: string; headers?: unknown } | null;
+    const kind = value?.kind ?? '';
+    // Pages Router entries, with a redirect or a notFound (stored as null), carry no Next tags;
+    // the page and its /_next/data JSON share this entry.
+    const isPagesEntry = value === null || kind === 'PAGES' || kind === 'REDIRECT';
+    if (!isPagesEntry && !ROUTE_KINDS.has(kind)) {
       return;
     }
-    // Pages Router entries carry no Next tags; the page and its /_next/data JSON share this entry.
-    const pagePath = value.kind === 'PAGES' ? cacheKeyToPurgePath(cacheKey) : null;
-    recordResponseTags(
-      [...(entry.tags ?? []), ...tagsFromHeaders(value.headers), ...(pagePath ? pagesRouterTags(pagePath) : [])],
-      true
-    );
+    const pagePath = isPagesEntry ? cacheKeyToPurgePath(cacheKey) : null;
+    recordResponseTags([
+      ...(entry.tags ?? []),
+      ...tagsFromHeaders(value?.headers),
+      ...(pagePath ? pagesRouterTags(pagePath) : []),
+    ]);
   }
 
   /**

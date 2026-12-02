@@ -185,7 +185,7 @@ describe('surrogate-keys capture', () => {
 
   it('sends every response exactly as without the module when the switches are off', async () => {
     const handler: Handler = (req, res) => {
-      recordResponseTags(['posts'], true);
+      recordResponseTags(['posts']);
       res.setHeader('x-nextjs-cache', 'STALE');
       if (req.url === '/explicit') {
         res.writeHead(200, { 'Cache-Control': 's-maxage=60, stale-while-revalidate=300' });
@@ -340,9 +340,16 @@ describe('surrogate-keys capture', () => {
       const page = { kind: 'PAGES', html: '<p>hi</p>', pageData: {}, status: 200 } as any;
       await handler.set('/contact', page, {} as any);
       await handler.set('/index', page, {} as any);
+      // getStaticProps redirect and notFound results.
+      await handler.set(
+        '/old',
+        { kind: 'REDIRECT', props: { pageProps: { __N_REDIRECT: '/contact' } } } as any,
+        {} as any
+      );
+      await handler.set('/gone', null, {} as any);
       await withServer(
         async (req, res) => {
-          const key = ['/contact', '/index'].find((k) => k === req.headers['x-key']) ?? '';
+          const key = ['/contact', '/index', '/old', '/gone'].find((k) => k === req.headers['x-key']) ?? '';
           await handler.get(key, { kind: 'PAGES', isFallback: false } as any);
           res.setHeader('Cache-Control', 's-maxage=60');
           res.end('ok');
@@ -350,6 +357,8 @@ describe('surrogate-keys capture', () => {
         async (base) => {
           expect(await surrogateKey(`${base}/contact`, { headers: { 'x-key': '/contact' } })).toBe('_N_T_/contact');
           expect(await surrogateKey(`${base}/`, { headers: { 'x-key': '/index' } })).toBe('_N_T_/ _N_T_/index');
+          expect(await surrogateKey(`${base}/old`, { headers: { 'x-key': '/old' } })).toBe('_N_T_/old');
+          expect(await surrogateKey(`${base}/gone`, { headers: { 'x-key': '/gone' } })).toBe('_N_T_/gone');
         }
       );
     } finally {
@@ -439,20 +448,17 @@ describe('surrogate-keys capture', () => {
 
     const server: Handler = (req, res) => {
       if (req.url === '/page-no-tags') {
-        recordResponseTags([], true);
+        recordResponseTags([]);
       } else if (req.url === '/page-invalid-tag') {
-        recordResponseTags(['posts', 'my tag'], true);
+        recordResponseTags(['posts', 'my tag']);
       } else if (req.url === '/page-many-tags') {
-        recordResponseTags(
-          Array.from({ length: 5 }, (_, i) => `t${i}`),
-          true
-        );
+        recordResponseTags(Array.from({ length: 5 }, (_, i) => `t${i}`));
       }
       if (req.url === '/follower') {
         res.setHeader('x-nextjs-cache', 'HIT');
       }
       if (req.url === '/explicit') {
-        recordResponseTags([], true);
+        recordResponseTags([]);
         res.writeHead(200, { 'Cache-Control': 's-maxage=60' });
       } else {
         res.setHeader('Cache-Control', 's-maxage=60');
@@ -498,7 +504,7 @@ describe('surrogate-keys capture', () => {
           }
           return setHeader(name, value);
         }) as typeof res.setHeader;
-        recordResponseTags(['posts'], true);
+        recordResponseTags(['posts']);
         res.setHeader('Cache-Control', 's-maxage=60');
         res.end('ok');
       };
@@ -522,10 +528,19 @@ describe('surrogate-keys capture', () => {
       });
     });
 
-    it('leaves responses the handler never saw alone, such as static files', async () => {
+    it('sends a cacheable response the handler never saw, such as a dynamic route handler, as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/api/data`)).toBe('private, no-store');
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+    });
+
+    it('leaves build output alone, which has no tags by design', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       await withServer(server, async (base) => {
         expect(await cacheControl(`${base}/_next/static/app.js`)).toBe('s-maxage=60');
+        expect(await cacheControl(`${base}/docs/_next/static/app.js`)).toBe('s-maxage=60');
       });
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
     });
@@ -566,6 +581,35 @@ describe('surrogate-keys capture', () => {
           installSurrogateKeyCapture();
           release();
           expect(await pending).toBe('private, no-store');
+        }
+      );
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+    });
+
+    it('reaches a response in flight whose writeHead was saved before capture loaded', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      uninstallSurrogateKeyCapture();
+      let release!: () => void;
+      const loaded = new Promise<void>((resolve) => (release = resolve));
+      await withServer(
+        async (req, res) => {
+          // Next's compression replaces writeHead with a wrapper around the one it found.
+          const saved = res.writeHead;
+          res.writeHead = function (this: http.ServerResponse, ...args: unknown[]) {
+            return (saved as (...a: unknown[]) => http.ServerResponse).apply(this, args);
+          } as typeof res.writeHead;
+          await loaded;
+          res.setHeader('Cache-Control', req.url === '/first' ? 's-maxage=60' : 'public, max-age=31536000, immutable');
+          res.end('ok');
+        },
+        async (base) => {
+          const page = cacheControl(`${base}/first`);
+          const chunk = cacheControl(`${base}/_next/static/app.js`);
+          await delay(20);
+          installSurrogateKeyCapture();
+          release();
+          expect(await page).toBe('private, no-store');
+          expect(await chunk).toBe('public, max-age=31536000, immutable');
         }
       );
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
@@ -637,6 +681,20 @@ describe('surrogate-keys capture', () => {
       });
     });
 
+    it('leaves optimized images alone, which Next can mark STALE on every request', async () => {
+      process.env.CACHE_STALE_NO_CDN = 'on';
+      const image: Handler = (_req, res) => {
+        res.setHeader('X-Nextjs-Cache', 'STALE');
+        res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
+        res.end('img');
+      };
+      await withServer(image, async (base) => {
+        expect(await cacheControl(`${base}/_next/image?url=%2Fa.png&w=64&q=75`)).toBe(
+          'public, max-age=60, must-revalidate'
+        );
+      });
+    });
+
     it('works with tag capture off, and changes nothing when the switch is off', async () => {
       delete process.env.CACHE_SURROGATE_KEYS;
       process.env.CACHE_STALE_NO_CDN = 'on';
@@ -657,10 +715,7 @@ describe('surrogate-keys capture', () => {
       await withServer(
         (req, res) => {
           const count = Number(new URL(req.url ?? '/', 'http://x').searchParams.get('n'));
-          recordResponseTags(
-            Array.from({ length: count }, (_, i) => `t${i}`),
-            true
-          );
+          recordResponseTags(Array.from({ length: count }, (_, i) => `t${i}`));
           if (req.url?.startsWith('/stale')) {
             res.setHeader('x-nextjs-cache', 'STALE');
           }

@@ -42,7 +42,7 @@ vi.stubGlobal('fetch', vi.fn());
 /** Tags `run` records for the current response's Surrogate-Key, as inside an HTTP request. */
 async function recordedTags(run: () => Promise<unknown>): Promise<string[]> {
   const state = (globalThis as any)[Symbol.for('@pantheon-systems/nextjs-cache-handler/surrogate-keys')];
-  const context = { tags: new Set<string>(), route: false };
+  const context = { tags: new Set<string>() };
   await state.storage.run(context, run);
   return [...context.tags].sort();
 }
