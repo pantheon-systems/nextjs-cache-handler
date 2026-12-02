@@ -46,6 +46,28 @@ async function surrogateKey(url: string, init?: RequestInit): Promise<string | n
   return response.headers.get('surrogate-key');
 }
 
+/** Status, headers as sent (without Date) and body. */
+function rawResponse(url: string): Promise<{ status: number; headers: string[]; body: string }> {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (body += chunk));
+        res.on('end', () => {
+          const headers: string[] = [];
+          for (let i = 0; i < res.rawHeaders.length; i += 2) {
+            if (res.rawHeaders[i].toLowerCase() !== 'date') {
+              headers.push(`${res.rawHeaders[i]}: ${res.rawHeaders[i + 1]}`);
+            }
+          }
+          resolve({ status: res.statusCode ?? 0, headers, body });
+        });
+      })
+      .on('error', reject);
+  });
+}
+
 describe('surrogate-keys helpers', () => {
   it('treats only shared-cacheable Cache-Control values as cacheable', () => {
     expect(isCdnCacheable('s-maxage=60, stale-while-revalidate=31535940')).toBe(true);
@@ -159,6 +181,34 @@ describe('surrogate-keys capture', () => {
         }
       );
     }
+  });
+
+  it('sends every response exactly as without the module when the switches are off', async () => {
+    const handler: Handler = (req, res) => {
+      recordResponseTags(['posts'], true);
+      res.setHeader('x-nextjs-cache', 'STALE');
+      if (req.url === '/explicit') {
+        res.writeHead(200, { 'Cache-Control': 's-maxage=60, stale-while-revalidate=300' });
+      } else {
+        res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=300');
+      }
+      res.end('ok');
+    };
+    const responses = async () => {
+      const all: Awaited<ReturnType<typeof rawResponse>>[] = [];
+      await withServer(handler, async (base) => {
+        all.push(await rawResponse(`${base}/implicit`), await rawResponse(`${base}/explicit`));
+      });
+      return all;
+    };
+
+    uninstallSurrogateKeyCapture();
+    ENV.forEach((name) => delete process.env[name]);
+    const withoutModule = await responses();
+    expect(withoutModule[0].headers).toContain('Cache-Control: s-maxage=60, stale-while-revalidate=300');
+
+    installSurrogateKeyCapture();
+    expect(await responses()).toEqual(withoutModule);
   });
 
   it('starts capturing when the switch is turned on after install', async () => {

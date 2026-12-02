@@ -5,10 +5,16 @@
  */
 
 import { spawn, type ChildProcess } from 'child_process'
+import { readFileSync } from 'fs'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 
 const describeWhenEnabled = process.env.SURROGATE_KEYS_INTEGRATION ? describe : describe.skip
+
+// The app under test: example/ (Next 16) or fixtures/next15.
+const nextMajor = Number(
+  JSON.parse(readFileSync(path.join(process.cwd(), 'node_modules', 'next', 'package.json'), 'utf8')).version.split('.')[0]
+)
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -118,6 +124,14 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       expect(tagged).toHaveLength(40)
     })
 
+    it('puts a tag the app set in Surrogate-Key, on the first render and on a cache hit', async () => {
+      const first = await get(`${server.base}/skey/tagged/a`)
+      const hit = await get(`${server.base}/skey/tagged/a`)
+      expect(keysOf(first)).toEqual(expect.arrayContaining(['skey-posts', '_N_T_/skey/tagged/a']))
+      expect(hit.headers.get('x-nextjs-cache')).toBe('HIT')
+      expect(keysOf(hit)).toEqual(expect.arrayContaining(['skey-posts', '_N_T_/skey/tagged/a']))
+    })
+
     it('tags a Pages Router page and its data route with _N_T_<pathname>', async () => {
       const page = await fetch(`${server.base}/skey-pages`)
       // The build ID from the page itself, for its data route.
@@ -154,12 +168,15 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
   })
 
   // Control for S8: without the preload, requests in flight before Next loads the handler go untagged.
+  // Next 15 only: it loads the handler during the first request. On Next 16 the gap is a race.
+  const itOnNext15 = nextMajor === 15 ? it : it.skip
+
   describe('cold start without the preload', () => {
     let server: Server
 
     afterAll(() => stop(server))
 
-    it('leaves requests in flight while the server starts untagged', async () => {
+    itOnNext15('leaves requests in flight while the server starts untagged', async () => {
       server = await start(3304, { CACHE_SURROGATE_KEYS: 'on' })
       const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => get(`${server.base}/skey/isr?boot=${i}`)))
       const tagged = responses.filter((response) => keysOf(response).includes('_N_T_/skey/isr'))

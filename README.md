@@ -113,6 +113,10 @@ interface CacheHandlerConfig {
 | `CACHE_INVALIDATION_DELETE_CONCURRENCY` | Deletes in flight at once when a new build deletes the earlier builds' entries in `route-cache/` (in the background), and when `clearSharedCache()` runs (default `50`, clamped to `1`–`200`). Raising it shortens the background delete; lowering it eases GCS throttling. See [Build Invalidation](#build-invalidation). | Optional |
 | `CACHE_PURGE_CONCURRENCY` | CDN purge requests in flight at once per server process (default `10`, clamped to `1`–`200`). The rest wait their turn. See [Edge Cache Clearing](#edge-cache-clearing). | Optional |
 | `CACHE_PURGE_MAX_PATHS` | Most path purges outstanding per server process (default `200`, minimum `1`): the paths a purge adds plus those still waiting to be sent. A purge that would take the total over it clears the site's whole CDN cache with one request instead. See [Edge Cache Clearing](#edge-cache-clearing). | Optional |
+| `CACHE_SURROGATE_KEYS` | `on` puts each CDN-cacheable response's Next.js cache tags in a `Surrogate-Key` header, so the key purges `revalidateTag()` sends match the page at the CDN. Any other value, or unset, is off. See [Cache tags as Surrogate-Key](#cache-tags-as-surrogate-key). | Optional |
+| `CACHE_SURROGATE_KEYS_MAX` | Most keys in one `Surrogate-Key` header (default `700`, minimum `1`). Tags are sorted and the rest are left out. | Optional |
+| `CACHE_PURGE_MODE` | `keys` sends a cacheable response as `private, no-store` when its tags can't all go out as keys, so the CDN keeps no copy a key purge can't reach. Needs `CACHE_SURROGATE_KEYS=on`. Any other value, or unset, changes nothing. | Optional |
+| `CACHE_STALE_NO_CDN` | `on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, so the CDN never stores a page already known to be stale. It raises origin load for stale-while-revalidate pages. Works without `CACHE_SURROGATE_KEYS`. | Optional |
 | `CACHE_BUILD_INVALIDATION` | `off` stops a new build from deleting `route-cache/` (it still records the build, purges the CDN and removes earlier builds' keys from the tags map), for when the delete itself is the problem. Entries from earlier builds are still never served; they only take up storage until a deploy runs without `off`. Any other value, or unset, deletes as usual. | Optional |
 | `CACHE_GCS_API_ENDPOINT` | Base URL of a GCS emulator for the GCS handlers to use instead of GCS, such as `http://localhost:4443` for [fake-gcs-server](https://github.com/fsouza/fake-gcs-server); the integration tests use it. `STORAGE_EMULATOR_HOST` does not work for this: the storage library builds API and upload URLs from it differently, so no value serves both. Requests to it are sent without credentials, so it is ignored, with an error, on Cloud Run (when `K_SERVICE` is set). | Optional (testing only) |
 | `CACHE_TAGS_REFRESH_INTERVAL_MS` | How often each server process reads revalidations made by other processes (default `1000`, minimum `100`). `revalidateTag()` schedules a second CDN purge for one interval plus up to 1 s (the interval again, capped at 1 s) after the first, 2 s by default. The `use cache` handler also reloads tag timestamps at most once per interval, in the background. See [Revalidations across processes](#revalidations-across-processes). | Optional |
@@ -482,6 +486,25 @@ One `revalidateTag()` can affect thousands of pages: a tag for a menu that every
 The trade-off: a full purge clears everything the CDN holds for the site, not only the affected pages, so the next request for each page goes to the origin. If your tags cover most of your pages, most revalidations will be full purges. To purge by path more often, raise `CACHE_PURGE_MAX_PATHS`; each path is one request to a shared service, so raise it with care. Tags that cover fewer pages keep revalidations under the limit.
 
 To get close to the earlier behaviour, set `CACHE_PURGE_MAX_PATHS` very high and `CACHE_PURGE_CONCURRENCY=200`.
+
+### Cache tags as Surrogate-Key
+
+With `CACHE_SURROGATE_KEYS=on`, every response a shared cache can store (a positive `s-maxage`, or without `s-maxage` a positive `max-age`) carries the tags of the cache entries it was built from in a `Surrogate-Key` header:
+
+- **Tags are sent as Next.js produced them**, sorted, without duplicates. A tag that is empty, longer than 256 characters, or contains anything but printable ASCII without spaces and commas is left out.
+- **At most `CACHE_SURROGATE_KEYS_MAX` keys** (default `700`) are sent.
+- **A `Surrogate-Key` the app set is kept**, and the tags are added to it.
+- **Pages Router pages** have no Next.js tags, so they get `_N_T_<pathname>` (`_N_T_/` and `_N_T_/index` for the home page), on the page and on its `/_next/data` JSON.
+
+Requests that start before Next.js loads the cache handler get no header. To close that gap, preload the capture module:
+
+```bash
+NODE_OPTIONS="--import /path/to/node_modules/@pantheon-systems/nextjs-cache-handler/dist/utils/surrogate-keys.js"
+```
+
+With `CACHE_PURGE_MODE=keys`, a cacheable page is sent as `private, no-store` when no tags were captured for it, a tag is not valid as a key, the tags were cut by the limit, or the header could not be set. During a cold start without the preload this includes static files.
+
+Every 60 s each server process logs one JSON line, `nextjs-cache-handler surrogate-key metrics`, with the counts since the last one: `responsesWithKeys`, `keysPerResponse` (by bucket), `truncations`, `noStoreOverrides` and `staleKeptOutOfCdn`. Nothing is logged when all are zero.
 
 ## Build Invalidation
 
