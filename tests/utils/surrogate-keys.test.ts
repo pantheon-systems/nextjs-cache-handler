@@ -559,6 +559,10 @@ describe('surrogate-keys capture', () => {
         expect(await cacheControl(`${base}/docs/_next/image?url=%2Fa.png&w=64&q=75`)).toBe(
           'public, max-age=60, must-revalidate'
         );
+        // trailingSlash: true
+        expect(await cacheControl(`${base}/_next/image/?url=%2Fa.png&w=64&q=75`)).toBe(
+          'public, max-age=60, must-revalidate'
+        );
       });
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
     });

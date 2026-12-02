@@ -158,8 +158,8 @@ const IMPLICIT_TAG_PREFIX = '_N_T_';
 const OUT_OF_CLASS_CHAR = /[^\t\x20-\x7e]/;
 const OUT_OF_CLASS_RUN = /[^\t\x20-\x7e]+/g;
 
-/** Copy of Next 16's encodeCacheTag (server/lib/encode-cache-tag.ts); Next 15 has none to import. */
-function encodeCacheTag(tag: string): string {
+/** Copy of Next 16's encodeHeaderSafe (server/lib/encode-header-safe.ts); Next 15 has none to import. */
+function encodeHeaderSafe(tag: string): string {
   return OUT_OF_CLASS_CHAR.test(tag) ? tag.replace(OUT_OF_CLASS_RUN, (run) => encodeURIComponent(run)) : tag;
 }
 
@@ -168,7 +168,7 @@ function encodeCacheTag(tag: string): string {
  * `_N_T_<path>` spelled as Next 16's revalidatePath spells it, `/` and `/index` for the home page.
  */
 export function pagesRouterTags(pagePath: string): string[] {
-  const tag = `${IMPLICIT_TAG_PREFIX}${encodeCacheTag(pagePath.replace(/\/$/, '') || '/')}`;
+  const tag = `${IMPLICIT_TAG_PREFIX}${encodeHeaderSafe(pagePath.replace(/\/$/, '') || '/')}`;
   if (tag === `${IMPLICIT_TAG_PREFIX}/` || tag === `${IMPLICIT_TAG_PREFIX}/index`) {
     return [`${IMPLICIT_TAG_PREFIX}/`, `${IMPLICIT_TAG_PREFIX}/index`];
   }
@@ -243,9 +243,9 @@ function pathnameOf(request: IncomingMessage): string {
   return end === -1 ? url : url.slice(0, end);
 }
 
-/** Next's image optimizer (`<basePath>/_next/image`), which sends x-nextjs-cache but never has tags. */
+/** Next's image optimizer (`<basePath>/_next/image`, with a slash under trailingSlash), which sends x-nextjs-cache but never has tags. */
 function isImageOptimizerPath(pathname: string): boolean {
-  return pathname === '/_next/image' || pathname.endsWith('/_next/image');
+  return pathname.replace(/\/$/, '').endsWith('/_next/image');
 }
 
 /** Build output and optimized images: no tags by design, and a new build purges them. */

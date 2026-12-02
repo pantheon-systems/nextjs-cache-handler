@@ -502,7 +502,7 @@ Requests that start before Next.js loads the cache handler get no header. To clo
 NODE_OPTIONS="--import /path/to/node_modules/@pantheon-systems/nextjs-cache-handler/dist/utils/surrogate-keys.js"
 ```
 
-With `CACHE_PURGE_MODE=keys`, a cacheable response is sent as `private, no-store` when no tags were captured for it, a tag is not valid as a key, the tags were cut by the limit, or the header could not be set. That includes responses that set their own `s-maxage` or `max-age` without a cache entry (a dynamic route handler, `getServerSideProps`, an API route, middleware) and, without the preload, the requests in flight during a cold start. Files under `/_next/static/` and optimized images are left as they are.
+With `CACHE_PURGE_MODE=keys`, a cacheable response is sent as `private, no-store` when no tags were captured for it, a tag is not valid as a key, the tags were cut by the limit, or the header could not be set. That includes responses that set their own `s-maxage` or `max-age` without a cache entry (a dynamic route handler, `getServerSideProps`, an API route, middleware) and, without the preload, the requests in flight during a cold start. Files under `/_next/static/` and optimized images are left as they are. A file from `public/` that `headers()` in `next.config` gives a shared `Cache-Control` has no tags either, so it is sent as `private, no-store`.
 
 Every 60 s each server process logs one JSON line, `nextjs-cache-handler surrogate-key metrics`, with the counts since the last one: `responsesWithKeys`, `keysPerResponse` (by bucket), `truncations`, `noStoreOverrides` and `staleKeptOutOfCdn`. Nothing is logged when all are zero.
 

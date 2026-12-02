@@ -148,6 +148,15 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       expect(response.headers.get('x-nextjs-cache')).toBe('STALE')
       expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate')
     })
+
+    it('leaves an optimized image cacheable with CACHE_STALE_NO_CDN=on', async () => {
+      // Next 15 marks every optimized image STALE.
+      for (let i = 0; i < 2; i++) {
+        const response = await get(`${server.base}/_next/image?url=%2Fskey.png&w=64&q=75`)
+        expect(response.status).toBe(200)
+        expect(response.headers.get('cache-control')).toMatch(/max-age=[1-9]/)
+      }
+    })
   })
 
   describe('with the switch off', () => {
@@ -235,6 +244,49 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       const response = await get(`${server.base}/skey/dynamic`)
       expect(cacheControlOf(response)).toMatch(/private|no-store|no-cache/)
       expect(response.headers.get('surrogate-key')).toBeNull()
+    })
+
+    it('sends dynamic responses that set their own s-maxage as private, no-store', async () => {
+      const page = await fetch(`${server.base}/skey-ssr`)
+      const buildId = /"buildId":"([\w-]+)"/.exec(await page.text())?.[1]
+      expect(buildId).toBeDefined()
+      expect(cacheControlOf(page)).toBe('private, no-store')
+      for (const path of ['/api/skey-dyn', '/api/skey-api', `/_next/data/${buildId}/skey-ssr.json`]) {
+        const response = await get(`${server.base}${path}`)
+        expect(response.status).toBe(200)
+        expect(cacheControlOf(response)).toBe('private, no-store')
+        expect(response.headers.get('surrogate-key')).toBeNull()
+      }
+    })
+
+    it('keeps a Pages Router notFound and redirect cacheable, with the key for their own path', async () => {
+      for (const path of ['/skey-gone/a', '/skey-moved/a']) {
+        // Twice: the first request stores the entry, the second reads it.
+        for (let i = 0; i < 2; i++) {
+          const response = await fetch(`${server.base}${path}`, { redirect: 'manual' })
+          await response.text()
+          expect(response.status).toBe(path === '/skey-gone/a' ? 404 : 307)
+          expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+          expect(keysOf(response)).toContain(`_N_T_${path}`)
+        }
+      }
+    })
+  })
+
+  // Without the preload, a request in flight while the handler loads has no tags: it must not stay cacheable.
+  describe('cold start without the preload, with CACHE_PURGE_MODE=keys', () => {
+    let server: Server
+
+    afterAll(() => stop(server))
+
+    it('gives every request in flight its keys or private, no-store', async () => {
+      server = await start(3306, { CACHE_SURROGATE_KEYS: 'on', CACHE_PURGE_MODE: 'keys' })
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => get(`${server.base}/skey/isr?boot=${i}`)))
+      const purgeable = responses.filter(
+        (response) =>
+          keysOf(response).includes('_N_T_/skey/isr') || response.headers.get('cache-control') === 'private, no-store'
+      )
+      expect(purgeable).toHaveLength(10)
     })
   })
 
