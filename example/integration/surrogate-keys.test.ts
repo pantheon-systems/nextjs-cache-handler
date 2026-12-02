@@ -167,6 +167,77 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     })
   })
 
+  // Keys mode (SITE-6376) on real Next: pages whose tags all go out as keys stay cacheable, the rest are not stored.
+  describe('with CACHE_PURGE_MODE=keys', () => {
+    let server: Server
+
+    const cacheControlOf = (response: Response) => response.headers.get('cache-control') ?? ''
+
+    beforeAll(async () => {
+      server = await start(3305, { CACHE_SURROGATE_KEYS: 'on', CACHE_PURGE_MODE: 'keys' })
+      await get(`${server.base}/skey/isr?warm=1`)
+    })
+
+    afterAll(() => stop(server))
+
+    it('keeps a prerendered ISR page cacheable, with its keys', async () => {
+      const response = await get(`${server.base}/skey/isr`)
+      expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+      expect(keysOf(response)).toContain('_N_T_/skey/isr')
+    })
+
+    it('keeps an on-demand page cacheable on its first render and on a cache hit', async () => {
+      for (const expected of ['MISS', 'HIT']) {
+        const response = await get(`${server.base}/skey/tagged/keys`)
+        expect(response.headers.get('x-nextjs-cache')).toBe(expected)
+        expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+        expect(keysOf(response)).toEqual(expect.arrayContaining(['skey-posts', '_N_T_/skey/tagged/keys']))
+      }
+    })
+
+    it('keeps all 40 requests that share one render cacheable, with their keys', async () => {
+      const responses = await Promise.all(
+        Array.from({ length: 40 }, (_, i) => get(`${server.base}/skey/item/keys-shared?k=${i}`))
+      )
+      const cacheable = responses.filter(
+        (response) =>
+          /s-maxage=60/.test(cacheControlOf(response)) && keysOf(response).includes('_N_T_/skey/item/keys-shared')
+      )
+      expect(cacheable).toHaveLength(40)
+    })
+
+    it('keeps a Pages Router page cacheable, with its key', async () => {
+      const response = await get(`${server.base}/skey-pages`)
+      expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+      expect(keysOf(response)).toEqual(['_N_T_/skey-pages'])
+    })
+
+    it('leaves static files and optimized images cacheable, without keys', async () => {
+      const page = await fetch(`${server.base}/skey/isr`)
+      const asset = /\/_next\/static\/[^"']+\.js/.exec(await page.text())?.[0]
+      expect(asset).toBeDefined()
+      for (const url of [`${server.base}${asset}`, `${server.base}/_next/image?url=%2Fskey.png&w=64&q=75`]) {
+        const response = await get(url)
+        expect(response.status).toBe(200)
+        expect(cacheControlOf(response)).toMatch(/max-age=\d+/)
+        expect(cacheControlOf(response)).not.toMatch(/no-store/)
+        expect(response.headers.get('surrogate-key')).toBeNull()
+      }
+    })
+
+    it('sends a page with a tag that cannot be a key as private, no-store', async () => {
+      const response = await get(`${server.base}/skey/badtag`)
+      expect(cacheControlOf(response)).toBe('private, no-store')
+      expect(response.headers.get('surrogate-key')).toBeNull()
+    })
+
+    it('leaves a response the CDN cannot cache as Next set it', async () => {
+      const response = await get(`${server.base}/skey/dynamic`)
+      expect(cacheControlOf(response)).toMatch(/private|no-store|no-cache/)
+      expect(response.headers.get('surrogate-key')).toBeNull()
+    })
+  })
+
   // Control for S8: without the preload, requests in flight before Next loads the handler go untagged.
   // Next 15 only: it loads the handler during the first request. On Next 16 the gap is a race.
   const itOnNext15 = nextMajor === 15 ? it : it.skip
