@@ -35,6 +35,6 @@
     "eslint-config-next": "16.5.0",
     "jest": "^30.5.2",
     "tailwindcss": "^4",
-    "typescript": "^7"
+    "typescript": "^6"
   }
 }
