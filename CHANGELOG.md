@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `CACHE_SURROGATE_KEYS=on` puts each CDN-cacheable response's Next.js cache tags in a `Surrogate-Key` header, so the key purges `revalidateTag()` sends match the page at the CDN. Off by default. Pages Router pages get `_N_T_<pathname>`. See [Cache tags as Surrogate-Key](README.md#cache-tags-as-surrogate-key).
+- `CACHE_SURROGATE_KEYS_MAX` sets the most keys in one header (default `700`, minimum `1`).
+- `CACHE_PURGE_MODE=keys` sends a cacheable response as `private, no-store` when its tags can't all go out as keys or it has none. Files under `/_next/static/` and optimized images are left as they are.
+- `CACHE_STALE_NO_CDN=on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, except optimized images. Off by default.
+- `dist/utils/surrogate-keys.js` can be preloaded with `NODE_OPTIONS=--import`, so requests that start before Next.js loads the cache handler are tagged too.
+
+#### Logs
+
+*New warnings:*
+
+- `<path>: Surrogate-Key truncated to <n> keys`
+- `<path>: <n> tags not valid as Surrogate-Key keys were left out`
+- `<path>: sent as private, no-store (<reason>), so the CDN keeps no copy it can't purge by key`
+- `Could not set Surrogate-Key:`, `Could not mark the response no-store:`, `Could not check a response before its headers:` and `Could not check the responses in flight:`
+
+*Added:*
+
+- One JSON line every 60 s per server process, `nextjs-cache-handler surrogate-key metrics`, with `responsesWithKeys`, `keysPerResponse`, `truncations`, `noStoreOverrides` and `staleKeptOutOfCdn`. Not logged when all are zero.
+- `<path>: Surrogate-Key with <n> keys` and `<path>: stale response kept out of the CDN` (debug).
+
 ## 0.14.1
 
 ### Fixed

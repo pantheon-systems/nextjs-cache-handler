@@ -1,0 +1,773 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import {
+  installSurrogateKeyCapture,
+  uninstallSurrogateKeyCapture,
+  recordResponseTags,
+  isCdnCacheable,
+  surrogateKeysFor,
+  resolveSurrogateKeysMax,
+  DEFAULT_SURROGATE_KEYS_MAX,
+  tagsFromHeaders,
+  pagesRouterTags,
+  getSurrogateKeyMetrics,
+  flushSurrogateKeyMetrics,
+} from '../../src/utils/surrogate-keys.js';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { FileCacheHandler } from '../../src/handlers/file.js';
+import { UseCacheFileHandler } from '../../src/handlers/use-cache/file.js';
+
+type Handler = (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> | void;
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function withServer(handler: Handler, run: (base: string) => Promise<void>): Promise<void> {
+  const server = http.createServer((req, res) => {
+    Promise.resolve(handler(req, res)).catch((error) => {
+      res.statusCode = 500;
+      res.end(String(error));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await run(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+async function surrogateKey(url: string, init?: RequestInit): Promise<string | null> {
+  const response = await fetch(url, init);
+  await response.text();
+  return response.headers.get('surrogate-key');
+}
+
+/** Status, headers as sent (without Date) and body. */
+function rawResponse(url: string): Promise<{ status: number; headers: string[]; body: string }> {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (body += chunk));
+        res.on('end', () => {
+          const headers: string[] = [];
+          for (let i = 0; i < res.rawHeaders.length; i += 2) {
+            if (res.rawHeaders[i].toLowerCase() !== 'date') {
+              headers.push(`${res.rawHeaders[i]}: ${res.rawHeaders[i + 1]}`);
+            }
+          }
+          resolve({ status: res.statusCode ?? 0, headers, body });
+        });
+      })
+      .on('error', reject);
+  });
+}
+
+describe('surrogate-keys helpers', () => {
+  it('treats only shared-cacheable Cache-Control values as cacheable', () => {
+    expect(isCdnCacheable('s-maxage=60, stale-while-revalidate=31535940')).toBe(true);
+    expect(isCdnCacheable('public, max-age=300')).toBe(true);
+    // Shared caches store max-age responses without `public` (RFC 9111 3).
+    expect(isCdnCacheable('max-age=300')).toBe(true);
+    expect(isCdnCacheable('public, s-maxage=0, max-age=300')).toBe(false);
+    expect(isCdnCacheable('max-age=0, stale-while-revalidate=60')).toBe(false);
+    expect(isCdnCacheable('private, no-cache, no-store, max-age=0, must-revalidate')).toBe(false);
+    expect(isCdnCacheable('s-maxage=0')).toBe(false);
+    expect(isCdnCacheable(undefined)).toBe(false);
+  });
+
+  it('drops invalid tags, dedupes and sorts', () => {
+    const tags = [
+      'posts',
+      '_N_T_/blog',
+      'caf\u00e9',
+      '\u65e5\u672c',
+      'a b',
+      'a,b',
+      'a\tb',
+      'a\u0001b',
+      'a\u007fb',
+      '',
+      'x'.repeat(257),
+      'posts',
+    ];
+    expect(surrogateKeysFor(tags)).toEqual({ keys: ['_N_T_/blog', 'posts'], truncated: false, dropped: 8 });
+    expect(surrogateKeysFor(['x'.repeat(256)]).keys).toEqual(['x'.repeat(256)]);
+  });
+
+  it('passes tags through unencoded', () => {
+    const tags = ['_N_T_/caf%C3%A9', 'k:b', '_N_T_/a%2Fb'];
+    expect(surrogateKeysFor(tags).keys).toEqual(['_N_T_/a%2Fb', '_N_T_/caf%C3%A9', 'k:b']);
+  });
+
+  it('caps the keys and reports truncation', () => {
+    expect(surrogateKeysFor(['c', 'a', 'b'], 2)).toEqual({ keys: ['a', 'b'], truncated: true, dropped: 0 });
+    expect(surrogateKeysFor(['a', 'b'], 2)).toEqual({ keys: ['a', 'b'], truncated: false, dropped: 0 });
+  });
+
+  it('reads the cap from CACHE_SURROGATE_KEYS_MAX', () => {
+    expect(resolveSurrogateKeysMax(undefined)).toBe(DEFAULT_SURROGATE_KEYS_MAX);
+    expect(resolveSurrogateKeysMax('')).toBe(DEFAULT_SURROGATE_KEYS_MAX);
+    expect(resolveSurrogateKeysMax('abc')).toBe(DEFAULT_SURROGATE_KEYS_MAX);
+    expect(resolveSurrogateKeysMax('50')).toBe(50);
+    expect(resolveSurrogateKeysMax('0')).toBe(1);
+  });
+
+  it('reads tags from x-next-cache-tags', () => {
+    expect(tagsFromHeaders({ 'x-next-cache-tags': '_N_T_/layout,_N_T_/blog,posts' })).toEqual([
+      '_N_T_/layout',
+      '_N_T_/blog',
+      'posts',
+    ]);
+    expect(tagsFromHeaders(undefined)).toEqual([]);
+  });
+
+  it('spells Pages Router tags as Next 16 spells implicit tags', () => {
+    expect(pagesRouterTags('/contact')).toEqual(['_N_T_/contact']);
+    expect(pagesRouterTags('/contact/')).toEqual(['_N_T_/contact']);
+    expect(pagesRouterTags('/')).toEqual(['_N_T_/', '_N_T_/index']);
+    expect(pagesRouterTags('/index')).toEqual(['_N_T_/', '_N_T_/index']);
+    // Only runs outside printable ASCII are encoded, so an encoded path is not encoded again.
+    expect(pagesRouterTags('/café')).toEqual(['_N_T_/caf%C3%A9']);
+    expect(pagesRouterTags('/caf%C3%A9')).toEqual(['_N_T_/caf%C3%A9']);
+  });
+
+  it('ignores tags recorded outside a request', () => {
+    expect(() => recordResponseTags(['outside'])).not.toThrow();
+  });
+});
+
+describe('surrogate-keys capture', () => {
+  const ENV = ['CACHE_SURROGATE_KEYS', 'CACHE_SURROGATE_KEYS_MAX', 'CACHE_PURGE_MODE', 'CACHE_STALE_NO_CDN'];
+  const previous = Object.fromEntries(ENV.map((name) => [name, process.env[name]]));
+
+  beforeEach(() => {
+    uninstallSurrogateKeyCapture();
+    process.env.CACHE_SURROGATE_KEYS = 'on';
+    installSurrogateKeyCapture();
+  });
+
+  afterEach(() => {
+    uninstallSurrogateKeyCapture();
+    for (const name of ENV) {
+      if (previous[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = previous[name];
+      }
+    }
+  });
+
+  it('is off unless CACHE_SURROGATE_KEYS=on', async () => {
+    for (const value of [undefined, 'off', 'experimental']) {
+      if (value === undefined) {
+        delete process.env.CACHE_SURROGATE_KEYS;
+      } else {
+        process.env.CACHE_SURROGATE_KEYS = value;
+      }
+      await withServer(
+        (_req, res) => {
+          recordResponseTags(['posts']);
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          expect(await surrogateKey(`${base}/a`)).toBeNull();
+        }
+      );
+    }
+  });
+
+  it('sends every response exactly as without the module when the switches are off', async () => {
+    const handler: Handler = (req, res) => {
+      recordResponseTags(['posts']);
+      res.setHeader('x-nextjs-cache', 'STALE');
+      if (req.url === '/explicit') {
+        res.writeHead(200, { 'Cache-Control': 's-maxage=60, stale-while-revalidate=300' });
+      } else {
+        res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=300');
+      }
+      res.end('ok');
+    };
+    const responses = async () => {
+      const all: Awaited<ReturnType<typeof rawResponse>>[] = [];
+      await withServer(handler, async (base) => {
+        all.push(await rawResponse(`${base}/implicit`), await rawResponse(`${base}/explicit`));
+      });
+      return all;
+    };
+
+    uninstallSurrogateKeyCapture();
+    ENV.forEach((name) => delete process.env[name]);
+    const withoutModule = await responses();
+    expect(withoutModule[0].headers).toContain('Cache-Control: s-maxage=60, stale-while-revalidate=300');
+
+    installSurrogateKeyCapture();
+    expect(await responses()).toEqual(withoutModule);
+  });
+
+  it('starts capturing when the switch is turned on after install', async () => {
+    uninstallSurrogateKeyCapture();
+    delete process.env.CACHE_SURROGATE_KEYS;
+    installSurrogateKeyCapture();
+    process.env.CACHE_SURROGATE_KEYS = 'on';
+
+    await withServer(
+      (_req, res) => {
+        recordResponseTags(['posts']);
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.end('ok');
+      },
+      async (base) => {
+        expect(await surrogateKey(`${base}/a`)).toBe('posts');
+      }
+    );
+  });
+
+  it('gives 40 concurrent requests exactly their own tags', async () => {
+    await withServer(
+      async (req, res) => {
+        const id = new URL(req.url ?? '/', 'http://x').searchParams.get('id');
+        // Tags recorded across awaits, interleaved with the other requests.
+        await delay(Math.random() * 20);
+        recordResponseTags([`_N_T_/page-${id}`]);
+        await delay(Math.random() * 20);
+        recordResponseTags([`tag-${id}`]);
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.end('ok');
+      },
+      async (base) => {
+        const ids = Array.from({ length: 40 }, (_, i) => i);
+        const keys = await Promise.all(ids.map((id) => surrogateKey(`${base}/p?id=${id}`)));
+        keys.forEach((key, id) => expect(key).toBe(`_N_T_/page-${id} tag-${id}`));
+      }
+    );
+  });
+
+  it('sets the header on an implicit writeHead (res.end only) and when Cache-Control is passed to writeHead', async () => {
+    await withServer(
+      (req, res) => {
+        recordResponseTags(['posts']);
+        if (req.url === '/explicit') {
+          res.writeHead(200, { 'Cache-Control': 's-maxage=60' });
+        } else {
+          res.setHeader('Cache-Control', 's-maxage=60');
+        }
+        res.end('ok');
+      },
+      async (base) => {
+        expect(await surrogateKey(`${base}/implicit`)).toBe('posts');
+        expect(await surrogateKey(`${base}/explicit`)).toBe('posts');
+      }
+    );
+  });
+
+  it('does not set the header on responses the CDN cannot cache', async () => {
+    await withServer(
+      (_req, res) => {
+        recordResponseTags(['posts']);
+        res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+        res.end('ok');
+      },
+      async (base) => {
+        expect(await surrogateKey(`${base}/dynamic`)).toBeNull();
+      }
+    );
+  });
+
+  it('keeps a Surrogate-Key the app set and adds the recorded tags', async () => {
+    await withServer(
+      (_req, res) => {
+        recordResponseTags(['posts']);
+        res.setHeader('Surrogate-Key', 'app-key');
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.end('ok');
+      },
+      async (base) => {
+        expect(await surrogateKey(`${base}/a`)).toBe('app-key posts');
+      }
+    );
+  });
+
+  it('gives a request that shared another render the tags last seen for its path', async () => {
+    await withServer(
+      (req, res) => {
+        // Only the first request for the path renders; the others record nothing.
+        if (req.headers['x-render'] === '1') {
+          recordResponseTags(['_N_T_/shared', 'posts']);
+        }
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.end('ok');
+      },
+      async (base) => {
+        expect(await surrogateKey(`${base}/shared?a=1`, { headers: { 'x-render': '1' } })).toBe('_N_T_/shared posts');
+        expect(await surrogateKey(`${base}/shared?b=2`)).toBe('_N_T_/shared posts');
+        expect(await surrogateKey(`${base}/other`)).toBeNull();
+      }
+    );
+  });
+
+  it('remembers tags for at most 1000 paths, dropping the oldest first', async () => {
+    await withServer(
+      (req, res) => {
+        if (req.headers['x-render'] === '1') {
+          recordResponseTags([`_N_T_${req.url}`]);
+        }
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.end('ok');
+      },
+      async (base) => {
+        for (let i = 0; i <= 1000; i++) {
+          await surrogateKey(`${base}/p${i}`, { headers: { 'x-render': '1' } });
+        }
+        expect(await surrogateKey(`${base}/p0`)).toBeNull();
+        expect(await surrogateKey(`${base}/p1`)).toBe('_N_T_/p1');
+        expect(await surrogateKey(`${base}/p1000`)).toBe('_N_T_/p1000');
+      }
+    );
+  });
+
+  it('tags a Pages Router page with _N_T_<pathname>', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-pages-'));
+    vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    try {
+      const handler = new FileCacheHandler({} as any);
+      const page = { kind: 'PAGES', html: '<p>hi</p>', pageData: {}, status: 200 } as any;
+      await handler.set('/contact', page, {} as any);
+      await handler.set('/index', page, {} as any);
+      // getStaticProps redirect and notFound results.
+      await handler.set(
+        '/old',
+        { kind: 'REDIRECT', props: { pageProps: { __N_REDIRECT: '/contact' } } } as any,
+        {} as any
+      );
+      await handler.set('/gone', null, {} as any);
+      await withServer(
+        async (req, res) => {
+          const key = ['/contact', '/index', '/old', '/gone'].find((k) => k === req.headers['x-key']) ?? '';
+          await handler.get(key, { kind: 'PAGES', isFallback: false } as any);
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          expect(await surrogateKey(`${base}/contact`, { headers: { 'x-key': '/contact' } })).toBe('_N_T_/contact');
+          expect(await surrogateKey(`${base}/`, { headers: { 'x-key': '/index' } })).toBe('_N_T_/ _N_T_/index');
+          expect(await surrogateKey(`${base}/old`, { headers: { 'x-key': '/old' } })).toBe('_N_T_/old');
+          expect(await surrogateKey(`${base}/gone`, { headers: { 'x-key': '/gone' } })).toBe('_N_T_/gone');
+        }
+      );
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('tags a response sent while the entry Next just stored is still being written', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-set-'));
+    vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    try {
+      const handler = new FileCacheHandler({} as any);
+      const writes: Array<() => void> = [];
+      vi.spyOn(handler as any, 'writeCacheEntry').mockImplementation(
+        () => new Promise<void>((resolve) => writes.push(resolve))
+      );
+      const page = {
+        kind: 'APP_PAGE',
+        html: '<p>hi</p>',
+        rscData: undefined,
+        headers: { 'x-next-cache-tags': '_N_T_/blog,posts' },
+        status: 200,
+      } as any;
+      await withServer(
+        async (_req, res) => {
+          const stored = handler.set('/blog', page, {} as any);
+          await delay(20);
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+          writes.forEach((finish) => finish());
+          await stored;
+        },
+        async (base) => {
+          expect(await surrogateKey(`${base}/blog`)).toBe('_N_T_/blog posts');
+        }
+      );
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("tags a response with a 'use cache' entry's tags when it is stored and when it is read", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-use-cache-'));
+    try {
+      const handler = new UseCacheFileHandler({ cacheDir: dir });
+      const entry = () => ({
+        value: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('v'));
+            controller.close();
+          },
+        }),
+        tags: ['post-1'],
+        stale: 60,
+        timestamp: Date.now(),
+        expire: 3600,
+        revalidate: 300,
+      });
+      await withServer(
+        async (req, res) => {
+          if (req.url === '/set') {
+            await handler.set('fn', Promise.resolve(entry()));
+          } else {
+            await handler.get('fn', ['_N_T_/blog']);
+          }
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          expect(await surrogateKey(`${base}/set`)).toBe('post-1');
+          expect(await surrogateKey(`${base}/get`)).toBe('_N_T_/blog post-1');
+        }
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe('keys-only purge safety net (CACHE_PURGE_MODE=keys)', () => {
+    async function cacheControl(url: string): Promise<string | null> {
+      const response = await fetch(url);
+      await response.text();
+      return response.headers.get('cache-control');
+    }
+
+    const server: Handler = (req, res) => {
+      if (req.url === '/page-no-tags') {
+        recordResponseTags([]);
+      } else if (req.url === '/page-invalid-tag') {
+        recordResponseTags(['posts', 'my tag']);
+      } else if (req.url === '/page-many-tags') {
+        recordResponseTags(Array.from({ length: 5 }, (_, i) => `t${i}`));
+      }
+      if (req.url === '/follower') {
+        res.setHeader('x-nextjs-cache', 'HIT');
+      }
+      if (req.url === '/explicit') {
+        recordResponseTags([]);
+        res.writeHead(200, { 'Cache-Control': 's-maxage=60' });
+      } else {
+        res.setHeader('Cache-Control', 's-maxage=60');
+      }
+      res.end('ok');
+    };
+
+    it('sends a cacheable page with no tags as private, no-store and counts it', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/page-no-tags`)).toBe('private, no-store');
+        expect(await cacheControl(`${base}/explicit`)).toBe('private, no-store');
+        expect(await surrogateKey(`${base}/page-no-tags`)).toBeNull();
+        expect(await cacheControl(`${base}/follower`)).toBe('private, no-store');
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(4);
+    });
+
+    it('sends a page whose tags were cut by the cap as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS_MAX = '3';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/page-many-tags`)).toBe('private, no-store');
+        expect(await surrogateKey(`${base}/page-many-tags`)).toBeNull();
+      });
+    });
+
+    it('sends a page with a tag that is not valid as a key as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/page-invalid-tag`)).toBe('private, no-store');
+        expect(await surrogateKey(`${base}/page-invalid-tag`)).toBeNull();
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(2);
+    });
+
+    describe('when the Surrogate-Key header cannot be set', () => {
+      const failing: Handler = (_req, res) => {
+        const setHeader = res.setHeader.bind(res);
+        res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+          if (name === 'Surrogate-Key') {
+            throw new Error('setHeader failed');
+          }
+          return setHeader(name, value);
+        }) as typeof res.setHeader;
+        recordResponseTags(['posts']);
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.end('ok');
+      };
+
+      it('still sends the response, as private, no-store in keys mode', async () => {
+        process.env.CACHE_PURGE_MODE = 'keys';
+        await withServer(failing, async (base) => {
+          const response = await fetch(`${base}/a`);
+          expect(await response.text()).toBe('ok');
+          expect(response.headers.get('cache-control')).toBe('private, no-store');
+        });
+        expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+      });
+
+      it('still sends the response unchanged outside keys mode', async () => {
+        await withServer(failing, async (base) => {
+          const response = await fetch(`${base}/a`);
+          expect(await response.text()).toBe('ok');
+          expect(response.headers.get('cache-control')).toBe('s-maxage=60');
+        });
+      });
+    });
+
+    it('sends a cacheable response the handler never saw, such as a dynamic route handler, as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/api/data`)).toBe('private, no-store');
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+    });
+
+    it('leaves build output alone, which has no tags by design', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/_next/static/app.js`)).toBe('s-maxage=60');
+        expect(await cacheControl(`${base}/docs/_next/static/app.js`)).toBe('s-maxage=60');
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+    });
+
+    it('leaves optimized images alone, which carry x-nextjs-cache but never tags', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const image: Handler = (_req, res) => {
+        res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
+        res.setHeader('X-Nextjs-Cache', 'HIT');
+        res.end('img');
+      };
+      await withServer(image, async (base) => {
+        expect(await cacheControl(`${base}/_next/image?url=%2Fa.png&w=64&q=75`)).toBe(
+          'public, max-age=60, must-revalidate'
+        );
+        expect(await cacheControl(`${base}/docs/_next/image?url=%2Fa.png&w=64&q=75`)).toBe(
+          'public, max-age=60, must-revalidate'
+        );
+        // trailingSlash: true
+        expect(await cacheControl(`${base}/_next/image/?url=%2Fa.png&w=64&q=75`)).toBe(
+          'public, max-age=60, must-revalidate'
+        );
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+    });
+
+    it('sends a cacheable response whose request started before capture loaded as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      uninstallSurrogateKeyCapture();
+      let release!: () => void;
+      const loaded = new Promise<void>((resolve) => (release = resolve));
+      await withServer(
+        async (_req, res) => {
+          // Next 15 loads the handler, and with it this module, during the first request.
+          await loaded;
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          const pending = cacheControl(`${base}/first`);
+          await delay(20);
+          installSurrogateKeyCapture();
+          release();
+          expect(await pending).toBe('private, no-store');
+        }
+      );
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+    });
+
+    it('reaches a response in flight whose writeHead was saved before capture loaded', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      uninstallSurrogateKeyCapture();
+      let release!: () => void;
+      const loaded = new Promise<void>((resolve) => (release = resolve));
+      await withServer(
+        async (req, res) => {
+          // Next's compression replaces writeHead with a wrapper around the one it found.
+          const saved = res.writeHead;
+          res.writeHead = function (this: http.ServerResponse, ...args: unknown[]) {
+            return (saved as (...a: unknown[]) => http.ServerResponse).apply(this, args);
+          } as typeof res.writeHead;
+          await loaded;
+          res.setHeader('Cache-Control', req.url === '/first' ? 's-maxage=60' : 'public, max-age=31536000, immutable');
+          res.end('ok');
+        },
+        async (base) => {
+          const page = cacheControl(`${base}/first`);
+          const chunk = cacheControl(`${base}/_next/static/app.js`);
+          await delay(20);
+          installSurrogateKeyCapture();
+          release();
+          expect(await page).toBe('private, no-store');
+          expect(await chunk).toBe('public, max-age=31536000, immutable');
+        }
+      );
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+    });
+
+    it('leaves a response that started before capture loaded alone outside keys mode', async () => {
+      delete process.env.CACHE_PURGE_MODE;
+      uninstallSurrogateKeyCapture();
+      let release!: () => void;
+      const loaded = new Promise<void>((resolve) => (release = resolve));
+      await withServer(
+        async (_req, res) => {
+          await loaded;
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          const pending = cacheControl(`${base}/first`);
+          await delay(20);
+          installSurrogateKeyCapture();
+          release();
+          expect(await pending).toBe('s-maxage=60');
+        }
+      );
+    });
+
+    it('changes nothing outside keys mode, where path purges still cover the page', async () => {
+      for (const mode of [undefined, 'paths', 'both']) {
+        if (mode === undefined) {
+          delete process.env.CACHE_PURGE_MODE;
+        } else {
+          process.env.CACHE_PURGE_MODE = mode;
+        }
+        await withServer(server, async (base) => {
+          expect(await cacheControl(`${base}/page-no-tags`)).toBe('s-maxage=60');
+          expect(await cacheControl(`${base}/page-many-tags`)).toBe('s-maxage=60');
+          expect(await surrogateKey(`${base}/page-invalid-tag`)).toBe('posts');
+        });
+      }
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+    });
+  });
+
+  describe('stale responses kept out of the CDN (CACHE_STALE_NO_CDN=on)', () => {
+    const server: Handler = (req, res) => {
+      const state = req.url?.slice(1).split('?')[0].toUpperCase() ?? '';
+      if (state === 'EXPLICIT') {
+        res.writeHead(200, { 'x-nextjs-cache': 'STALE', 'Cache-Control': 's-maxage=60, stale-while-revalidate=300' });
+      } else {
+        res.setHeader('x-nextjs-cache', state);
+        res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=300');
+      }
+      res.end('ok');
+    };
+
+    async function cacheControl(url: string, init?: RequestInit): Promise<string | null> {
+      const response = await fetch(url, init);
+      await response.text();
+      return response.headers.get('cache-control');
+    }
+
+    it('sends a stale response as public, max-age=0, must-revalidate', async () => {
+      process.env.CACHE_STALE_NO_CDN = 'on';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/stale`)).toBe('public, max-age=0, must-revalidate');
+        expect(await cacheControl(`${base}/explicit`)).toBe('public, max-age=0, must-revalidate');
+        expect(await cacheControl(`${base}/hit`)).toBe('s-maxage=60, stale-while-revalidate=300');
+        expect(await cacheControl(`${base}/stale`, { method: 'POST' })).toBe('s-maxage=60, stale-while-revalidate=300');
+      });
+    });
+
+    it('leaves optimized images alone, which Next can mark STALE on every request', async () => {
+      process.env.CACHE_STALE_NO_CDN = 'on';
+      const image: Handler = (_req, res) => {
+        res.setHeader('X-Nextjs-Cache', 'STALE');
+        res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
+        res.end('img');
+      };
+      await withServer(image, async (base) => {
+        expect(await cacheControl(`${base}/_next/image?url=%2Fa.png&w=64&q=75`)).toBe(
+          'public, max-age=60, must-revalidate'
+        );
+      });
+    });
+
+    it('works with tag capture off, and changes nothing when the switch is off', async () => {
+      delete process.env.CACHE_SURROGATE_KEYS;
+      process.env.CACHE_STALE_NO_CDN = 'on';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/stale`)).toBe('public, max-age=0, must-revalidate');
+      });
+      delete process.env.CACHE_STALE_NO_CDN;
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/stale`)).toBe('s-maxage=60, stale-while-revalidate=300');
+      });
+    });
+  });
+
+  describe('metrics summary line', () => {
+    it('counts responses, keys per response, truncations and stale overrides, then logs one JSON line', async () => {
+      process.env.CACHE_SURROGATE_KEYS_MAX = '40';
+      process.env.CACHE_STALE_NO_CDN = 'on';
+      await withServer(
+        (req, res) => {
+          const count = Number(new URL(req.url ?? '/', 'http://x').searchParams.get('n'));
+          recordResponseTags(Array.from({ length: count }, (_, i) => `t${i}`));
+          if (req.url?.startsWith('/stale')) {
+            res.setHeader('x-nextjs-cache', 'STALE');
+          }
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          await surrogateKey(`${base}/a?n=1`);
+          await surrogateKey(`${base}/b?n=3`);
+          await surrogateKey(`${base}/c?n=30`);
+          // Outside keys mode a truncated page keeps its first 40 keys, sorted.
+          const truncated = (await surrogateKey(`${base}/d?n=50`))?.split(' ');
+          expect(truncated).toHaveLength(40);
+          expect(truncated).toEqual(
+            Array.from({ length: 50 }, (_, i) => `t${i}`)
+              .sort()
+              .slice(0, 40)
+          );
+          await surrogateKey(`${base}/stale?n=2`);
+        }
+      );
+
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const metrics = flushSurrogateKeyMetrics();
+        expect(metrics).toEqual({
+          responsesWithKeys: 5,
+          keysPerResponse: { le1: 1, le5: 2, le50: 2 },
+          truncations: 1,
+          noStoreOverrides: 0,
+          staleKeptOutOfCdn: 1,
+        });
+        expect(log).toHaveBeenCalledTimes(1);
+        const line = JSON.parse(log.mock.calls[0][0] as string);
+        expect(line).toMatchObject({
+          severity: 'INFO',
+          logger: 'SurrogateKeys',
+          intervalSeconds: 60,
+          responsesWithKeys: 5,
+        });
+
+        // The count starts again, and an empty interval logs nothing.
+        expect(getSurrogateKeyMetrics().responsesWithKeys).toBe(0);
+        expect(flushSurrogateKeyMetrics()).toBeNull();
+        expect(log).toHaveBeenCalledTimes(1);
+      } finally {
+        log.mockRestore();
+      }
+    });
+  });
+});
