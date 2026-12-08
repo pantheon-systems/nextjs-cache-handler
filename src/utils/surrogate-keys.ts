@@ -24,8 +24,10 @@ const log = createLogger('SurrogateKeys');
 
 const CHANNEL = 'http.server.request.start';
 const HEADER = 'Surrogate-Key';
-/** Bound on the pathname → tags map used for shared renders. */
+/** Bound on the pathname → keys map used for shared renders. */
 const RECENT_LIMIT = 1000;
+/** Longest path whose keys are remembered; a longer path is a map key of many KB for one rare URL. */
+const MAX_REMEMBERED_PATH_LENGTH = 2048;
 /** Longest tag kept; Next.js's own limit for a tag (NEXT_CACHE_TAG_MAX_LENGTH). */
 const MAX_TAG_LENGTH = 256;
 /**
@@ -64,12 +66,19 @@ function emptyMetrics(): SurrogateKeyMetrics {
 
 interface RequestTags {
   tags: Set<string>;
+  /** Set at writeHead: the CDN may store the response, so a request that shares its render needs its keys. */
+  rememberable?: boolean;
+  /** How many tags the remembered keys were built from, so the finish handler builds them again only if more arrived. */
+  rememberedSize?: number;
 }
+
+/** A path's captured tags as surrogateKeysFor returned them: at most the keys one header can carry. */
+type CapturedKeys = ReturnType<typeof surrogateKeysFor>;
 
 interface CaptureState {
   storage: AsyncLocalStorage<RequestTags>;
-  /** Most recent tags seen per pathname, for requests that shared another request's render. */
-  recent: Map<string, string[]>;
+  /** Most recent keys per pathname, for requests that shared another request's render. */
+  recent: Map<string, CapturedKeys>;
   subscriber: ((message: unknown) => void) | null;
   metrics: SurrogateKeyMetrics;
   metricsTimer: NodeJS.Timeout | null;
@@ -293,16 +302,26 @@ function hasNoTagsByDesign(pathname: string): boolean {
   return pathname.includes('/_next/static/') || isImageOptimizerPath(pathname);
 }
 
-function remember(pathname: string, tags: Set<string>): void {
-  if (tags.size === 0) {
-    return;
+/**
+ * The request's captured tags as keys. When the CDN may store the response, they are also remembered
+ * for the path, so a request that shares this render gets them. The truncated and dropped counts are
+ * kept with them, so in keys mode that request is sent as no-store too.
+ */
+function capturedKeys(pathname: string, context: RequestTags): CapturedKeys | undefined {
+  if (context.tags.size === 0) {
+    return undefined;
   }
-  const { recent } = getState();
-  recent.delete(pathname);
-  recent.set(pathname, [...tags]);
-  if (recent.size > RECENT_LIMIT) {
-    recent.delete(recent.keys().next().value as string);
+  const captured = surrogateKeysFor(context.tags);
+  context.rememberedSize = context.tags.size;
+  if (context.rememberable && pathname.length <= MAX_REMEMBERED_PATH_LENGTH) {
+    const { recent } = getState();
+    recent.delete(pathname);
+    recent.set(pathname, captured);
+    if (recent.size > RECENT_LIMIT) {
+      recent.delete(recent.keys().next().value as string);
+    }
   }
+  return captured;
 }
 
 /** Replaces a header on the response and in writeHead's own headers argument, if it has one. */
@@ -371,26 +390,36 @@ function limits(): string {
   return `${resolveSurrogateKeysMax()} keys or ${SURROGATE_KEY_MAX_BYTES} bytes`;
 }
 
-function setSurrogateKey(request: IncomingMessage, response: ServerResponse, context: RequestTags, args: unknown[]) {
+function setSurrogateKey(
+  request: IncomingMessage,
+  response: ServerResponse,
+  context: RequestTags,
+  args: unknown[],
+  status: number
+) {
   if (response.headersSent) {
     return;
   }
   const pathname = pathnameOf(request);
-  // A request that shared another request's render recorded no tags itself.
-  const tags = context.tags.size > 0 ? [...context.tags] : (getState().recent.get(pathname) ?? []);
-  remember(pathname, context.tags);
   if (!isCdnCacheable(cacheControlOf(response, args))) {
     return;
   }
+  // An error response is not remembered: requests for paths that do not exist would push real pages out.
+  context.rememberable = status < 400;
+  // A request that shared another request's render recorded no tags itself.
+  const captured = capturedKeys(pathname, context) ?? getState().recent.get(pathname);
   // The app's own keys make a response purgeable as much as captured tags do, on any route.
   const appKeys = appSurrogateKeys(response, args);
-  if (tags.length === 0 && appKeys.length === 0) {
+  if (!captured?.keys.length && !captured?.dropped && appKeys.length === 0) {
     if (isKeysOnlyPurge() && !hasNoTagsByDesign(pathname)) {
       overrideNoStore(response, args, pathname, 'no tags captured');
     }
     return;
   }
-  const { keys, truncated, dropped } = surrogateKeysFor([...appKeys, ...tags]);
+  const merged = surrogateKeysFor([...appKeys, ...(captured?.keys ?? [])]);
+  const keys = merged.keys;
+  const truncated = merged.truncated || (captured?.truncated ?? false);
+  const dropped = merged.dropped + (captured?.dropped ?? 0);
   if (dropped > 0) {
     if (isKeysOnlyPurge()) {
       overrideNoStore(response, args, pathname, `${dropped} tags not valid as keys`);
@@ -437,7 +466,7 @@ function onRequestStart(message: unknown): void {
   const writeHead = response.writeHead;
   response.writeHead = function (this: ServerResponse, ...args: unknown[]) {
     try {
-      setSurrogateKey(request, this, context, args.slice(1));
+      setSurrogateKey(request, this, context, args.slice(1), typeof args[0] === 'number' ? args[0] : this.statusCode);
     } catch (error) {
       log.warn('Could not set Surrogate-Key:', error);
       failClosed(this, args.slice(1), pathnameOf(request));
@@ -447,7 +476,11 @@ function onRequestStart(message: unknown): void {
 
   // Tags recorded after the headers went out (Next 15 calls set() after responding)
   // still help the next request for this path that shares a render.
-  response.once('finish', () => remember(pathnameOf(request), context.tags));
+  response.once('finish', () => {
+    if (context.rememberable && context.tags.size !== context.rememberedSize) {
+      capturedKeys(pathnameOf(request), context);
+    }
+  });
 }
 
 /** A response header, from writeHead's own headers argument, else from headers already set. */

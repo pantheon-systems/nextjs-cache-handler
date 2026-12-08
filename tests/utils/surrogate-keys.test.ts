@@ -436,6 +436,96 @@ describe('surrogate-keys capture', () => {
     );
   });
 
+  describe('remembered keys for shared renders', () => {
+    const remembered = (pathname: string) =>
+      (globalThis as any)[Symbol.for('@pantheon-systems/nextjs-cache-handler/surrogate-keys')].recent.get(pathname);
+
+    async function cacheControl(url: string): Promise<string | null> {
+      const response = await fetch(url);
+      await response.text();
+      return response.headers.get('cache-control');
+    }
+
+    const tagged: Handler = (req, res) => {
+      if (req.headers['x-render'] === '1') {
+        recordResponseTags(
+          req.url === '/invalid' ? ['posts', 'my tag'] : Array.from({ length: 400 }, (_, i) => `t${i}`)
+        );
+      }
+      res.setHeader('Cache-Control', 's-maxage=60');
+      res.end('ok');
+    };
+
+    it('keeps at most the keys one header carries, and that the tags were cut', async () => {
+      await withServer(tagged, async (base) => {
+        await surrogateKey(`${base}/big`, { headers: { 'x-render': '1' } });
+        expect(remembered('/big').keys).toHaveLength(DEFAULT_SURROGATE_KEYS_MAX);
+        expect(remembered('/big').truncated).toBe(true);
+        expect((await surrogateKey(`${base}/big`))?.split(' ')).toHaveLength(DEFAULT_SURROGATE_KEYS_MAX);
+      });
+    });
+
+    it('sends a request that shares a cut or invalid render as no-store in keys mode', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(tagged, async (base) => {
+        for (const path of ['/big', '/invalid']) {
+          await fetch(`${base}${path}`, { headers: { 'x-render': '1' } }).then((r) => r.text());
+          expect(await cacheControl(`${base}${path}`)).toBe('private, no-store');
+        }
+      });
+    });
+
+    it('does not remember the tags of a response the CDN may not store, or of an error', async () => {
+      await withServer(
+        (req, res) => {
+          if (req.headers['x-render'] === '1') {
+            recordResponseTags(['posts']);
+          }
+          res.statusCode = req.url === '/missing' ? 404 : 200;
+          res.setHeader('Cache-Control', req.url === '/private' ? 'private, no-store' : 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          for (const path of ['/private', '/missing']) {
+            await fetch(`${base}${path}`, { headers: { 'x-render': '1' } }).then((r) => r.text());
+            expect(remembered(path)).toBeUndefined();
+          }
+          expect(await surrogateKey(`${base}/missing`)).toBeNull();
+        }
+      );
+    });
+
+    it('does not remember the tags of a path over 2048 characters', async () => {
+      const longest = `/${'a'.repeat(2047)}`;
+      const tooLong = `${longest}a`;
+      await withServer(tagged, async (base) => {
+        for (const path of [longest, tooLong]) {
+          await surrogateKey(`${base}${path}`, { headers: { 'x-render': '1' } });
+        }
+        expect(remembered(longest)).toBeDefined();
+        expect(remembered(tooLong)).toBeUndefined();
+        expect(await surrogateKey(`${base}${tooLong}`)).toBeNull();
+      });
+    });
+
+    it('remembers tags recorded after the response was sent, as Next 15 records them', async () => {
+      await withServer(
+        (req, res) => {
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+          if (req.headers['x-render'] === '1') {
+            recordResponseTags(['_N_T_/late', 'posts']);
+          }
+        },
+        async (base) => {
+          expect(await surrogateKey(`${base}/late`, { headers: { 'x-render': '1' } })).toBeNull();
+          await delay(20);
+          expect(await surrogateKey(`${base}/late`)).toBe('_N_T_/late posts');
+        }
+      );
+    });
+  });
+
   it('tags a Pages Router page with _N_T_<pathname>', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-pages-'));
     vi.spyOn(process, 'cwd').mockReturnValue(dir);
