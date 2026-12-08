@@ -229,8 +229,9 @@ export function surrogateKeysFor(
 }
 
 /**
- * Whether a Cache-Control value lets a shared cache store the response: a positive s-maxage, or
- * without s-maxage a positive max-age, which shared caches honour without `public` (RFC 9111 3).
+ * Whether Pantheon's Global CDN stores a response with this Cache-Control: a positive s-maxage and
+ * none of `private`, `no-store`, `no-cache`. The CDN ignores max-age except on optimized images,
+ * which never carry tags, so a response with max-age alone is cached only by browsers.
  */
 export function isCdnCacheable(cacheControl: string | undefined): boolean {
   if (!cacheControl) {
@@ -241,8 +242,7 @@ export function isCdnCacheable(cacheControl: string | undefined): boolean {
     return false;
   }
   const sMaxAge = /\bs-maxage=\s*"?(\d+)/.exec(value);
-  const maxAge = sMaxAge ?? /(?:^|[\s,])max-age=\s*"?(\d+)/.exec(value);
-  return maxAge !== null && Number(maxAge[1]) > 0;
+  return sMaxAge !== null && Number(sMaxAge[1]) > 0;
 }
 
 function headerValue(value: unknown): string | undefined {

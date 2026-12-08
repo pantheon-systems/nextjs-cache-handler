@@ -71,11 +71,13 @@ function rawResponse(url: string): Promise<{ status: number; headers: string[]; 
 }
 
 describe('surrogate-keys helpers', () => {
-  it('treats only shared-cacheable Cache-Control values as cacheable', () => {
+  it('treats a Cache-Control value as CDN-cacheable only with a positive s-maxage', () => {
     expect(isCdnCacheable('s-maxage=60, stale-while-revalidate=31535940')).toBe(true);
-    expect(isCdnCacheable('public, max-age=300')).toBe(true);
-    // Shared caches store max-age responses without `public` (RFC 9111 3).
-    expect(isCdnCacheable('max-age=300')).toBe(true);
+    expect(isCdnCacheable('public, max-age=300, s-maxage=60')).toBe(true);
+    expect(isCdnCacheable('s-maxage="60"')).toBe(true);
+    // Pantheon's CDN does not store a response with max-age alone.
+    expect(isCdnCacheable('public, max-age=300')).toBe(false);
+    expect(isCdnCacheable('max-age=300')).toBe(false);
     expect(isCdnCacheable('public, s-maxage=0, max-age=300')).toBe(false);
     expect(isCdnCacheable('max-age=0, stale-while-revalidate=60')).toBe(false);
     expect(isCdnCacheable('private, no-cache, no-store, max-age=0, must-revalidate')).toBe(false);
@@ -493,6 +495,24 @@ describe('surrogate-keys capture', () => {
       }
       res.end('ok');
     };
+
+    it('leaves a max-age response without s-maxage as it is, which only browsers cache', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const browserOnly: Handler = (req, res) => {
+        if (req.url === '/tagged') {
+          recordResponseTags(['posts', 'my tag']);
+        }
+        res.setHeader('Cache-Control', 'public, max-age=600');
+        res.end('ok');
+      };
+      await withServer(browserOnly, async (base) => {
+        for (const path of ['/untagged', '/tagged']) {
+          expect(await cacheControl(`${base}${path}`)).toBe('public, max-age=600');
+          expect(await surrogateKey(`${base}${path}`)).toBeNull();
+        }
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+    });
 
     it('sends a cacheable page with no tags as private, no-store and counts it', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
