@@ -29,9 +29,9 @@ const RECENT_LIMIT = 1000;
 /** Longest tag kept; Next.js's own limit for a tag (NEXT_CACHE_TAG_MAX_LENGTH). */
 const MAX_TAG_LENGTH = 256;
 /**
- * Cloud Run drops a response header line over 8,192 bytes. tenant-router rewrites each key as a 20-character
- * hash plus a space and adds up to 4 keys, so tenant-router's header passes with at most 389 keys, 385 from
- * the app. Over 389, the CDN stores the page without keys, and a purge can't remove the page.
+ * Cloud Run drops a response header line over 8,192 bytes. On Pantheon the header reaches the CDN with each key
+ * as a 20-character hash plus a space and up to 4 keys added, so at most 389 keys fit, 385 from the app. Over
+ * 389, the CDN stores the page without keys, and a purge can't remove the page.
  */
 export const SURROGATE_KEYS_CEILING = 385;
 export const DEFAULT_SURROGATE_KEYS_MAX = 380;
@@ -194,7 +194,7 @@ export function tagsFromHeaders(headers: unknown): string[] {
 /**
  * Surrogate-Key tokens for `tags`: drops invalid tags (counting non-empty ones in `dropped`), dedupes, sorts,
  * and keeps the first `max` keys whose space-joined length is at most `maxBytes`. Tags are not encoded,
- * because the purge sends the same string; tenant-router hashes the keys.
+ * because the purge sends the same string; the platform hashes the keys.
  */
 export function surrogateKeysFor(
   tags: Iterable<string>,

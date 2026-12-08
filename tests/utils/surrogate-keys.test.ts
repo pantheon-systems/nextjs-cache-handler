@@ -135,11 +135,11 @@ describe('surrogate-keys helpers', () => {
     expect(resolveSurrogateKeysMax('50')).toBe(50);
     expect(resolveSurrogateKeysMax('0')).toBe(1);
   });
-  it('limits CACHE_SURROGATE_KEYS_MAX to the most keys tenant-router can pass on Cloud Run', () => {
+  it('limits CACHE_SURROGATE_KEYS_MAX to the most keys that reach the CDN on Pantheon', () => {
     expect(DEFAULT_SURROGATE_KEYS_MAX).toBe(380);
     expect(resolveSurrogateKeysMax('385')).toBe(SURROGATE_KEYS_CEILING);
     expect(resolveSurrogateKeysMax('700')).toBe(SURROGATE_KEYS_CEILING);
-    // tenant-router adds up to 4 keys; Cloud Run passes a header of at most 389 hashed keys.
+    // The platform adds up to 4 keys; at most 389 hashed keys reach the CDN.
     expect(SURROGATE_KEYS_CEILING + 4).toBeLessThanOrEqual(389);
   });
 
