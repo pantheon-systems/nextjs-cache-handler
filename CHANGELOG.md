@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `CACHE_SURROGATE_KEYS=on` puts each CDN-cacheable response's Next.js cache tags in a `Surrogate-Key` header, so the key purges `revalidateTag()` sends match the page at the CDN. Off by default. Pages Router pages get `_N_T_<pathname>`. See [Cache tags as Surrogate-Key](README.md#cache-tags-as-surrogate-key).
+- `CACHE_SURROGATE_KEYS_MAX` sets the most keys in one header (default `380`, minimum `1`, maximum `385`). The header is also limited to 8,000 bytes, because Cloud Run drops a longer header line and the CDN then stores the page without keys.
+- `CACHE_PURGE_MODE=keys` sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or it has no tags and no `Surrogate-Key` or `Cache-Tag` of its own. 
+  - A `Surrogate-Key` or `Cache-Tag` the app sets keeps a response cacheable on any route; `Cache-Tag`'s tags are added to `Surrogate-Key`. Files under `/_next/static/` and optimized images are left as they are.
+- `CACHE_STALE_NO_CDN=on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, except optimized images. Off by default.
+- `dist/utils/surrogate-keys.js` can be preloaded with `NODE_OPTIONS=--import`, so requests that start before Next.js loads the cache handler are tagged too.
+
+#### Logs
+
+*New warnings:*
+
+- `[SurrogateKeys] <path>: Surrogate-Key truncated to <n> keys (limit <max> keys or 8000 bytes)`, `[SurrogateKeys] <path>: <n> tags not valid as Surrogate-Key keys were left out` and `[SurrogateKeys] <path>: sent as private, no-store (<reason>), so the CDN keeps no copy it can't purge by key`, each as a JSON line with `"severity": "WARNING"`, at most once per path per minute and 100 times a minute in all. The metrics line counts every one.
+- `Could not set Surrogate-Key:`, `Could not mark the response no-store:`, `Could not check a response before its headers:`, `Could not check the responses in flight:`, `Could not record response tags:` and `Could not record the tags of <key>:`
+
+*Added:*
+
+- One JSON line every 60 s per server process, `nextjs-cache-handler surrogate-key metrics`, with `responsesWithKeys`, `keysPerResponse`, `truncations`, `noStoreOverrides` and `staleKeptOutOfCdn`. Not logged when all are zero.
+- `<path>: Surrogate-Key with <n> keys` and `<path>: stale response kept out of the CDN` (debug).
+
 ## 0.14.1
 
 ### Fixed

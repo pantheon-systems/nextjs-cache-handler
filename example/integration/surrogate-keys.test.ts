@@ -1,0 +1,323 @@
+/**
+ * Surrogate-Key capture (SITE-6374) in real `next start` processes, for the SITE-6373 scenarios.
+ * Runs only with SURROGATE_KEYS_INTEGRATION set, as its own step after the main suite, because
+ * it builds the same app and two builds in one directory can't run at once.
+ */
+
+import { spawn, type ChildProcess } from 'child_process'
+import { readFileSync } from 'fs'
+import * as fs from 'fs/promises'
+import * as path from 'path'
+
+const describeWhenEnabled = process.env.SURROGATE_KEYS_INTEGRATION ? describe : describe.skip
+
+// The app under test: example/ (Next 16) or fixtures/next15.
+const nextMajor = Number(
+  JSON.parse(readFileSync(path.join(process.cwd(), 'node_modules', 'next', 'package.json'), 'utf8')).version.split('.')[0]
+)
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+interface Server {
+  base: string
+  process: ChildProcess
+}
+
+/** Runs `npm run <script>` and resolves once it exits 0. */
+function run(script: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('npm', ['run', script], { stdio: 'inherit', env: { ...process.env, NODE_ENV: 'production' } })
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`npm run ${script} exited ${code}`))))
+  })
+}
+
+/** Starts `next start` and resolves as soon as it prints Ready, so the first requests hit a cold server. */
+function start(port: number, env: Record<string, string | undefined>): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('npm', ['run', 'start', '--', '-p', String(port)], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+      env: { ...process.env, NODE_ENV: 'production', CACHE_SURROGATE_KEYS: undefined, ...env },
+    })
+    const timeout = setTimeout(() => reject(new Error(`next start on ${port} timed out`)), 60_000)
+    child.stdout?.on('data', (data) => {
+      if (String(data).includes('Ready')) {
+        clearTimeout(timeout)
+        resolve({ base: `http://localhost:${port}`, process: child })
+      }
+    })
+    child.stderr?.on('data', (data) => console.error(`[next ${port}]`, String(data)))
+    child.on('error', reject)
+  })
+}
+
+async function stop(server: Server | undefined): Promise<void> {
+  if (!server?.process.pid) return
+  const closed = new Promise((resolve) => server.process.on('close', resolve))
+  try {
+    process.kill(-server.process.pid, 'SIGTERM')
+  } catch (err: any) {
+    if (err.code !== 'ESRCH') throw err
+  }
+  await Promise.race([closed, sleep(5000)])
+}
+
+async function get(url: string): Promise<Response> {
+  const response = await fetch(url)
+  await response.text()
+  return response
+}
+
+const keysOf = (response: Response): string[] => response.headers.get('surrogate-key')?.split(' ') ?? []
+
+describeWhenEnabled('Surrogate-Key capture in next start', () => {
+  const preload = path.join(
+    process.cwd(),
+    'node_modules',
+    '@pantheon-systems',
+    'nextjs-cache-handler',
+    'dist',
+    'utils',
+    'surrogate-keys.js'
+  )
+
+  beforeAll(async () => {
+    await run('build')
+  }, 300_000)
+
+  describe('with CACHE_SURROGATE_KEYS=on', () => {
+    let server: Server
+
+    beforeAll(async () => {
+      server = await start(3301, { CACHE_SURROGATE_KEYS: 'on', CACHE_STALE_NO_CDN: 'on' })
+      // Warm up: the cache handler loads during the first request (boot gap, tested below).
+      await get(`${server.base}/skey/isr?warm=1`)
+    })
+
+    afterAll(() => stop(server))
+
+    it('puts an ISR page’s implicit tags in Surrogate-Key (S1-S3)', async () => {
+      const keys = keysOf(await get(`${server.base}/skey/isr`))
+      expect(keys).toEqual(expect.arrayContaining(['_N_T_/skey/isr', '_N_T_/skey/isr/page', '_N_T_/layout']))
+    })
+
+    it('sends no Surrogate-Key on a response the CDN cannot cache', async () => {
+      const response = await get(`${server.base}/skey/dynamic`)
+      expect(response.headers.get('cache-control')).toMatch(/private|no-store|no-cache/)
+      expect(response.headers.get('surrogate-key')).toBeNull()
+    })
+
+    it('tags a page on its very first render (S6) and gives concurrent requests only their own tags (S4)', async () => {
+      const ids = Array.from({ length: 20 }, (_, i) => `c${i}`)
+      const responses = await Promise.all(ids.map((id) => get(`${server.base}/skey/item/${id}`)))
+      responses.forEach((response, i) => {
+        const items = keysOf(response).filter((key) => /^_N_T_\/skey\/item\/c\d+$/.test(key))
+        expect(items).toEqual([`_N_T_/skey/item/${ids[i]}`])
+      })
+    })
+
+    it('tags all 40 requests that share one render (S5)', async () => {
+      const responses = await Promise.all(
+        Array.from({ length: 40 }, (_, i) => get(`${server.base}/skey/item/shared?s5=${i}`))
+      )
+      const tagged = responses.filter((response) => keysOf(response).includes('_N_T_/skey/item/shared'))
+      expect(tagged).toHaveLength(40)
+    })
+
+    it('puts a tag the app set in Surrogate-Key, on the first render and on a cache hit', async () => {
+      const first = await get(`${server.base}/skey/tagged/a`)
+      const hit = await get(`${server.base}/skey/tagged/a`)
+      expect(keysOf(first)).toEqual(expect.arrayContaining(['skey-posts', '_N_T_/skey/tagged/a']))
+      expect(hit.headers.get('x-nextjs-cache')).toBe('HIT')
+      expect(keysOf(hit)).toEqual(expect.arrayContaining(['skey-posts', '_N_T_/skey/tagged/a']))
+    })
+
+    it('tags a Pages Router page and its data route with _N_T_<pathname>', async () => {
+      const page = await fetch(`${server.base}/skey-pages`)
+      // The build ID from the page itself, for its data route.
+      const buildId = /"buildId":"([\w-]+)"/.exec(await page.text())?.[1]
+      expect(keysOf(page)).toEqual(['_N_T_/skey-pages'])
+      expect(buildId).toBeDefined()
+      expect(keysOf(await get(`${server.base}/_next/data/${buildId}/skey-pages.json`))).toEqual(['_N_T_/skey-pages'])
+    })
+
+    it('keeps a stale response out of the CDN with CACHE_STALE_NO_CDN=on', async () => {
+      await get(`${server.base}/skey/stale`)
+      await sleep(1500)
+      const response = await get(`${server.base}/skey/stale`)
+      expect(response.headers.get('x-nextjs-cache')).toBe('STALE')
+      expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate')
+    })
+
+    it('leaves an optimized image cacheable with CACHE_STALE_NO_CDN=on', async () => {
+      // Next 15 marks every optimized image STALE.
+      for (let i = 0; i < 2; i++) {
+        const response = await get(`${server.base}/_next/image?url=%2Fskey.png&w=64&q=75`)
+        expect(response.status).toBe(200)
+        expect(response.headers.get('cache-control')).toMatch(/max-age=[1-9]/)
+      }
+    })
+  })
+
+  describe('with the switch off', () => {
+    let server: Server
+
+    beforeAll(async () => {
+      server = await start(3302, {})
+      await get(`${server.base}/skey/isr?warm=1`)
+    })
+
+    afterAll(() => stop(server))
+
+    it('sends no Surrogate-Key and leaves Cache-Control as Next set it', async () => {
+      const response = await get(`${server.base}/skey/isr`)
+      expect(response.headers.get('surrogate-key')).toBeNull()
+      expect(response.headers.get('cache-control')).toMatch(/s-maxage=60/)
+    })
+  })
+
+  // Keys mode (SITE-6376) on real Next: pages whose tags all go out as keys stay cacheable, the rest are not stored.
+  describe('with CACHE_PURGE_MODE=keys', () => {
+    let server: Server
+
+    const cacheControlOf = (response: Response) => response.headers.get('cache-control') ?? ''
+
+    beforeAll(async () => {
+      server = await start(3305, { CACHE_SURROGATE_KEYS: 'on', CACHE_PURGE_MODE: 'keys' })
+      await get(`${server.base}/skey/isr?warm=1`)
+    })
+
+    afterAll(() => stop(server))
+
+    it('keeps a prerendered ISR page cacheable, with its keys', async () => {
+      const response = await get(`${server.base}/skey/isr`)
+      expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+      expect(keysOf(response)).toContain('_N_T_/skey/isr')
+    })
+
+    it('keeps an on-demand page cacheable on its first render and on a cache hit', async () => {
+      for (const expected of ['MISS', 'HIT']) {
+        const response = await get(`${server.base}/skey/tagged/keys`)
+        expect(response.headers.get('x-nextjs-cache')).toBe(expected)
+        expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+        expect(keysOf(response)).toEqual(expect.arrayContaining(['skey-posts', '_N_T_/skey/tagged/keys']))
+      }
+    })
+
+    it('keeps all 40 requests that share one render cacheable, with their keys', async () => {
+      const responses = await Promise.all(
+        Array.from({ length: 40 }, (_, i) => get(`${server.base}/skey/item/keys-shared?k=${i}`))
+      )
+      const cacheable = responses.filter(
+        (response) =>
+          /s-maxage=60/.test(cacheControlOf(response)) && keysOf(response).includes('_N_T_/skey/item/keys-shared')
+      )
+      expect(cacheable).toHaveLength(40)
+    })
+
+    it('keeps a Pages Router page cacheable, with its key', async () => {
+      const response = await get(`${server.base}/skey-pages`)
+      expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+      expect(keysOf(response)).toEqual(['_N_T_/skey-pages'])
+    })
+
+    it('leaves static files and optimized images cacheable, without keys', async () => {
+      const page = await fetch(`${server.base}/skey/isr`)
+      const asset = /\/_next\/static\/[^"']+\.js/.exec(await page.text())?.[0]
+      expect(asset).toBeDefined()
+      for (const url of [`${server.base}${asset}`, `${server.base}/_next/image?url=%2Fskey.png&w=64&q=75`]) {
+        const response = await get(url)
+        expect(response.status).toBe(200)
+        expect(cacheControlOf(response)).toMatch(/max-age=\d+/)
+        expect(cacheControlOf(response)).not.toMatch(/no-store/)
+        expect(response.headers.get('surrogate-key')).toBeNull()
+      }
+    })
+
+    it('sends a page with a tag that cannot be a key as private, no-store', async () => {
+      const response = await get(`${server.base}/skey/badtag`)
+      expect(cacheControlOf(response)).toBe('private, no-store')
+      expect(response.headers.get('surrogate-key')).toBeNull()
+    })
+
+    it('leaves a response the CDN cannot cache as Next set it', async () => {
+      const response = await get(`${server.base}/skey/dynamic`)
+      expect(cacheControlOf(response)).toMatch(/private|no-store|no-cache/)
+      expect(response.headers.get('surrogate-key')).toBeNull()
+    })
+
+    it('sends dynamic responses that set their own s-maxage as private, no-store', async () => {
+      const page = await fetch(`${server.base}/skey-ssr`)
+      const buildId = /"buildId":"([\w-]+)"/.exec(await page.text())?.[1]
+      expect(buildId).toBeDefined()
+      expect(cacheControlOf(page)).toBe('private, no-store')
+      for (const path of ['/api/skey-dyn', '/api/skey-api', `/_next/data/${buildId}/skey-ssr.json`]) {
+        const response = await get(`${server.base}${path}`)
+        expect(response.status).toBe(200)
+        expect(cacheControlOf(response)).toBe('private, no-store')
+        expect(response.headers.get('surrogate-key')).toBeNull()
+      }
+    })
+
+    it('keeps a Pages Router notFound and redirect cacheable, with the key for their own path', async () => {
+      for (const path of ['/skey-gone/a', '/skey-moved/a']) {
+        // Twice: the first request stores the entry, the second reads it.
+        for (let i = 0; i < 2; i++) {
+          const response = await fetch(`${server.base}${path}`, { redirect: 'manual' })
+          await response.text()
+          expect(response.status).toBe(path === '/skey-gone/a' ? 404 : 307)
+          expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+          expect(keysOf(response)).toContain(`_N_T_${path}`)
+        }
+      }
+    })
+  })
+
+  // Without the preload, a request in flight while the handler loads has no tags: it must not stay cacheable.
+  describe('cold start without the preload, with CACHE_PURGE_MODE=keys', () => {
+    let server: Server
+
+    afterAll(() => stop(server))
+
+    it('gives every request in flight its keys or private, no-store', async () => {
+      server = await start(3306, { CACHE_SURROGATE_KEYS: 'on', CACHE_PURGE_MODE: 'keys' })
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => get(`${server.base}/skey/isr?boot=${i}`)))
+      const purgeable = responses.filter(
+        (response) =>
+          keysOf(response).includes('_N_T_/skey/isr') || response.headers.get('cache-control') === 'private, no-store'
+      )
+      expect(purgeable).toHaveLength(10)
+    })
+  })
+
+  // Control for S8: without the preload, requests in flight before Next loads the handler go untagged.
+  // Next 15 only: it loads the handler during the first request. On Next 16 the gap is a race.
+  const itOnNext15 = nextMajor === 15 ? it : it.skip
+
+  describe('cold start without the preload', () => {
+    let server: Server
+
+    afterAll(() => stop(server))
+
+    itOnNext15('leaves requests in flight while the server starts untagged', async () => {
+      server = await start(3304, { CACHE_SURROGATE_KEYS: 'on' })
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => get(`${server.base}/skey/isr?boot=${i}`)))
+      const tagged = responses.filter((response) => keysOf(response).includes('_N_T_/skey/isr'))
+      expect(tagged.length).toBeLessThan(10)
+    })
+  })
+
+  describe('cold start with the NODE_OPTIONS preload (S8)', () => {
+    let server: Server
+
+    afterAll(() => stop(server))
+
+    it('tags all 10 requests in flight while the server starts', async () => {
+      await fs.access(preload)
+      server = await start(3303, { CACHE_SURROGATE_KEYS: 'on', NODE_OPTIONS: `--import ${preload}` })
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => get(`${server.base}/skey/isr?boot=${i}`)))
+      const tagged = responses.filter((response) => keysOf(response).includes('_N_T_/skey/isr'))
+      expect(tagged).toHaveLength(10)
+    })
+  })
+})
