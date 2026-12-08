@@ -28,7 +28,15 @@ const HEADER = 'Surrogate-Key';
 const RECENT_LIMIT = 1000;
 /** Longest tag kept; Next.js's own limit for a tag (NEXT_CACHE_TAG_MAX_LENGTH). */
 const MAX_TAG_LENGTH = 256;
-export const DEFAULT_SURROGATE_KEYS_MAX = 700;
+/**
+ * Cloud Run drops a response header line over 8,192 bytes. tenant-router rewrites each key as a 20-character
+ * hash plus a space and adds up to 4 keys, so tenant-router's header passes with at most 389 keys, 385 from
+ * the app. Over 389, the CDN stores the page without keys, and a purge can't remove the page.
+ */
+export const SURROGATE_KEYS_CEILING = 385;
+export const DEFAULT_SURROGATE_KEYS_MAX = 380;
+/** Longest Surrogate-Key value sent; Cloud Run drops a value over 8,175 bytes. */
+export const SURROGATE_KEY_MAX_BYTES = 8000;
 /** How often the metrics summary line is logged. */
 const METRICS_INTERVAL_MS = 60_000;
 /** Upper bounds of the keys-per-response histogram buckets. */
@@ -40,7 +48,7 @@ export interface SurrogateKeyMetrics {
   responsesWithKeys: number;
   /** Responses per number of keys, by bucket upper bound (`le5`: 2 to 5 keys). */
   keysPerResponse: Record<string, number>;
-  /** Responses whose tag list was cut by CACHE_SURROGATE_KEYS_MAX. */
+  /** Responses whose tags were over CACHE_SURROGATE_KEYS_MAX keys or SURROGATE_KEY_MAX_BYTES bytes. */
   truncations: number;
   /** Cacheable responses sent as `private, no-store` because they could not be purged by key. */
   noStoreOverrides: number;
@@ -94,10 +102,12 @@ export function isSurrogateKeyCaptureEnabled(): boolean {
   return process.env.CACHE_SURROGATE_KEYS === 'on';
 }
 
-/** Most keys per response, from CACHE_SURROGATE_KEYS_MAX (at least 1). */
+/** Most keys per response, from CACHE_SURROGATE_KEYS_MAX (1 to SURROGATE_KEYS_CEILING). */
 export function resolveSurrogateKeysMax(raw: string | undefined = process.env.CACHE_SURROGATE_KEYS_MAX): number {
   const parsed = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
-  return Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : DEFAULT_SURROGATE_KEYS_MAX;
+  return Number.isFinite(parsed)
+    ? Math.min(SURROGATE_KEYS_CEILING, Math.max(1, Math.floor(parsed)))
+    : DEFAULT_SURROGATE_KEYS_MAX;
 }
 
 /** Purging by key alone (SITE-6376): a cacheable response the keys can't reach must not be stored. */
@@ -182,14 +192,14 @@ export function tagsFromHeaders(headers: unknown): string[] {
 }
 
 /**
- * Surrogate-Key tokens for `tags`: drops empty, whitespace, comma, control-character and
- * over-long tags, dedupes, sorts and caps at `max`. Tags pass through unencoded, because the
- * purge sends the same string; hashing is tenant-router's job. `dropped` counts the
- * non-empty tags left out as invalid.
+ * Surrogate-Key tokens for `tags`: drops invalid tags (counting non-empty ones in `dropped`), dedupes, sorts,
+ * and keeps the first `max` keys whose space-joined length is at most `maxBytes`. Tags are not encoded,
+ * because the purge sends the same string; tenant-router hashes the keys.
  */
 export function surrogateKeysFor(
   tags: Iterable<string>,
-  max: number = resolveSurrogateKeysMax()
+  max: number = resolveSurrogateKeysMax(),
+  maxBytes: number = SURROGATE_KEY_MAX_BYTES
 ): { keys: string[]; truncated: boolean; dropped: number } {
   const unique = new Set<string>();
   let dropped = 0;
@@ -205,7 +215,17 @@ export function surrogateKeysFor(
     }
   }
   const sorted = [...unique].sort();
-  return { keys: sorted.slice(0, max), truncated: sorted.length > max, dropped };
+  const keys: string[] = [];
+  // Keys are ASCII, so a key's length is its byte count.
+  let bytes = -1;
+  for (const key of sorted) {
+    if (keys.length === max || bytes + 1 + key.length > maxBytes) {
+      break;
+    }
+    keys.push(key);
+    bytes += 1 + key.length;
+  }
+  return { keys, truncated: keys.length < sorted.length, dropped };
 }
 
 /**
@@ -290,6 +310,10 @@ function overrideNoStore(response: ServerResponse, args: unknown[], pathname: st
   log.warn(`${pathname}: sent as private, no-store (${reason}), so the CDN keeps no copy it can't purge by key`);
 }
 
+function limits(): string {
+  return `${resolveSurrogateKeysMax()} keys or ${SURROGATE_KEY_MAX_BYTES} bytes`;
+}
+
 function setSurrogateKey(request: IncomingMessage, response: ServerResponse, context: RequestTags, args: unknown[]) {
   if (response.headersSent) {
     return;
@@ -321,10 +345,10 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
   if (truncated) {
     getState().metrics.truncations++;
     if (isKeysOnlyPurge()) {
-      overrideNoStore(response, args, pathname, `more than ${keys.length} tags`);
+      overrideNoStore(response, args, pathname, `tags over the ${HEADER} limit of ${limits()}`);
       return;
     }
-    log.warn(`${pathname}: ${HEADER} truncated to ${keys.length} keys`);
+    log.warn(`${pathname}: ${HEADER} truncated to ${keys.length} keys (limit ${limits()})`);
   }
   if (keys.length > 0) {
     response.setHeader(HEADER, keys.join(' '));

@@ -9,6 +9,8 @@ import {
   surrogateKeysFor,
   resolveSurrogateKeysMax,
   DEFAULT_SURROGATE_KEYS_MAX,
+  SURROGATE_KEYS_CEILING,
+  SURROGATE_KEY_MAX_BYTES,
   tagsFromHeaders,
   pagesRouterTags,
   getSurrogateKeyMetrics,
@@ -110,12 +112,35 @@ describe('surrogate-keys helpers', () => {
     expect(surrogateKeysFor(['a', 'b'], 2)).toEqual({ keys: ['a', 'b'], truncated: false, dropped: 0 });
   });
 
+  it('caps the joined keys by bytes and reports truncation', () => {
+    const tags = ['cccc', 'aaaa', 'bbbb'];
+    expect(surrogateKeysFor(tags, 10, 14)).toEqual({ keys: ['aaaa', 'bbbb', 'cccc'], truncated: false, dropped: 0 });
+    expect(surrogateKeysFor(tags, 10, 13)).toEqual({ keys: ['aaaa', 'bbbb'], truncated: true, dropped: 0 });
+  });
+
+  it('keeps the joined keys within SURROGATE_KEY_MAX_BYTES by default', () => {
+    // 300 keys of 40 characters: under the count cap, over the byte cap.
+    const tags = Array.from({ length: 300 }, (_, i) => `t${String(i).padStart(3, '0')}`.padEnd(40, 'x'));
+    const { keys, truncated } = surrogateKeysFor(tags);
+    expect(truncated).toBe(true);
+    expect(keys).toHaveLength(195);
+    expect(keys.join(' ').length).toBeLessThanOrEqual(SURROGATE_KEY_MAX_BYTES);
+    expect(SURROGATE_KEY_MAX_BYTES).toBeLessThanOrEqual(8175);
+  });
+
   it('reads the cap from CACHE_SURROGATE_KEYS_MAX', () => {
     expect(resolveSurrogateKeysMax(undefined)).toBe(DEFAULT_SURROGATE_KEYS_MAX);
     expect(resolveSurrogateKeysMax('')).toBe(DEFAULT_SURROGATE_KEYS_MAX);
     expect(resolveSurrogateKeysMax('abc')).toBe(DEFAULT_SURROGATE_KEYS_MAX);
     expect(resolveSurrogateKeysMax('50')).toBe(50);
     expect(resolveSurrogateKeysMax('0')).toBe(1);
+  });
+  it('limits CACHE_SURROGATE_KEYS_MAX to the most keys tenant-router can pass on Cloud Run', () => {
+    expect(DEFAULT_SURROGATE_KEYS_MAX).toBe(380);
+    expect(resolveSurrogateKeysMax('385')).toBe(SURROGATE_KEYS_CEILING);
+    expect(resolveSurrogateKeysMax('700')).toBe(SURROGATE_KEYS_CEILING);
+    // tenant-router adds up to 4 keys; Cloud Run passes a header of at most 389 hashed keys.
+    expect(SURROGATE_KEYS_CEILING + 4).toBeLessThanOrEqual(389);
   });
 
   it('reads tags from x-next-cache-tags', () => {
@@ -453,6 +478,9 @@ describe('surrogate-keys capture', () => {
         recordResponseTags(['posts', 'my tag']);
       } else if (req.url === '/page-many-tags') {
         recordResponseTags(Array.from({ length: 5 }, (_, i) => `t${i}`));
+      } else if (req.url === '/page-long-tags') {
+        // 50 tags of 200 characters: under the key cap, about 10 KB joined.
+        recordResponseTags(Array.from({ length: 50 }, (_, i) => `t${String(i).padStart(2, '0')}`.padEnd(200, 'x')));
       }
       if (req.url === '/follower') {
         res.setHeader('x-nextjs-cache', 'HIT');
@@ -484,6 +512,15 @@ describe('surrogate-keys capture', () => {
         expect(await cacheControl(`${base}/page-many-tags`)).toBe('private, no-store');
         expect(await surrogateKey(`${base}/page-many-tags`)).toBeNull();
       });
+    });
+
+    it('sends a page whose tags are over the byte cap as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/page-long-tags`)).toBe('private, no-store');
+        expect(await surrogateKey(`${base}/page-long-tags`)).toBeNull();
+      });
+      expect(getSurrogateKeyMetrics().truncations).toBe(2);
     });
 
     it('sends a page with a tag that is not valid as a key as private, no-store', async () => {
@@ -651,6 +688,10 @@ describe('surrogate-keys capture', () => {
           expect(await cacheControl(`${base}/page-no-tags`)).toBe('s-maxage=60');
           expect(await cacheControl(`${base}/page-many-tags`)).toBe('s-maxage=60');
           expect(await surrogateKey(`${base}/page-invalid-tag`)).toBe('posts');
+          // Over the byte cap, the first 39 keys (7,838 bytes) are sent, so Cloud Run does not drop the header.
+          const longKeys = (await surrogateKey(`${base}/page-long-tags`)) ?? '';
+          expect(longKeys.split(' ')).toHaveLength(39);
+          expect(longKeys.length).toBeLessThanOrEqual(SURROGATE_KEY_MAX_BYTES);
         });
       }
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
