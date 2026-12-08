@@ -24,8 +24,16 @@ const log = createLogger('SurrogateKeys');
 
 const CHANNEL = 'http.server.request.start';
 const HEADER = 'Surrogate-Key';
-/** Bound on the pathname → keys map used for shared renders. */
-const RECENT_LIMIT = 1000;
+/**
+ * Heap the pathname → keys map for shared renders may use per process. An entry is needed only while a
+ * render is shared, so this holds about 145 entries of the largest size, over 3 times the 40 requests
+ * Cloud Run sends an instance at once.
+ */
+const RECENT_MAX_BYTES = 4 * 1024 * 1024;
+/** V8 heap measured for one entry beyond its characters (Map slot, object, keys array), rounded up... */
+const ENTRY_OVERHEAD_BYTES = 350;
+/** ...and for each key beyond its characters (string header, array slot). */
+const KEY_OVERHEAD_BYTES = 48;
 /** Longest path whose keys are remembered; a longer path is a map key of many KB for one rare URL. */
 const MAX_REMEMBERED_PATH_LENGTH = 2048;
 /** Longest tag kept; Next.js's own limit for a tag (NEXT_CACHE_TAG_MAX_LENGTH). */
@@ -79,6 +87,8 @@ interface CaptureState {
   storage: AsyncLocalStorage<RequestTags>;
   /** Most recent keys per pathname, for requests that shared another request's render. */
   recent: Map<string, CapturedKeys>;
+  /** Heap the entries of `recent` use, as heapEstimate counts it. */
+  recentBytes: number;
   subscriber: ((message: unknown) => void) | null;
   metrics: SurrogateKeyMetrics;
   metricsTimer: NodeJS.Timeout | null;
@@ -101,6 +111,7 @@ function getState(): CaptureState {
   holder[STATE_KEY] ??= {
     storage: new AsyncLocalStorage<RequestTags>(),
     recent: new Map(),
+    recentBytes: 0,
     subscriber: null,
     metrics: emptyMetrics(),
     metricsTimer: null,
@@ -314,14 +325,32 @@ function capturedKeys(pathname: string, context: RequestTags): CapturedKeys | un
   const captured = surrogateKeysFor(context.tags);
   context.rememberedSize = context.tags.size;
   if (context.rememberable && pathname.length <= MAX_REMEMBERED_PATH_LENGTH) {
-    const { recent } = getState();
-    recent.delete(pathname);
-    recent.set(pathname, captured);
-    if (recent.size > RECENT_LIMIT) {
-      recent.delete(recent.keys().next().value as string);
+    const state = getState();
+    const previous = state.recent.get(pathname);
+    if (previous) {
+      state.recent.delete(pathname);
+      state.recentBytes -= heapEstimate(pathname, previous);
+    }
+    state.recent.set(pathname, captured);
+    state.recentBytes += heapEstimate(pathname, captured);
+    // The oldest entries first: a Map iterates in insertion order, and an updated path was moved to the end.
+    for (const [oldest, entry] of state.recent) {
+      if (state.recentBytes <= RECENT_MAX_BYTES) {
+        break;
+      }
+      state.recent.delete(oldest);
+      state.recentBytes -= heapEstimate(oldest, entry);
     }
   }
   return captured;
+}
+
+function heapEstimate(pathname: string, captured: CapturedKeys): number {
+  let bytes = ENTRY_OVERHEAD_BYTES + pathname.length;
+  for (const key of captured.keys) {
+    bytes += key.length + KEY_OVERHEAD_BYTES;
+  }
+  return bytes;
 }
 
 /** Replaces a header on the response and in writeHead's own headers argument, if it has one. */
@@ -625,6 +654,7 @@ export function uninstallSurrogateKeyCapture(): void {
     state.metricsTimer = null;
   }
   state.recent.clear();
+  state.recentBytes = 0;
   state.metrics = emptyMetrics();
   state.warned = { since: 0, paths: new Set() };
 }

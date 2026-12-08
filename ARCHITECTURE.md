@@ -21,7 +21,7 @@ flowchart LR
     tagts["use cache tag timestamps<br/>(reloaded in the background)"]
     served["servedAt<br/>route path → last time served from cache"]
     ucmem["use cache memory entries<br/>LRU, CACHE_USE_CACHE_MEMORY_MB"]
-    recent["Surrogate-Key recent keys<br/>path → keys, up to 1000 (section 5)"]
+    recent["Surrogate-Key recent keys<br/>path → keys, up to 4 MB (section 5)"]
   end
   inst1 -.-> proc
 
@@ -444,7 +444,9 @@ its keys, so tag purges miss the page; long tags reach that size well under the 
 
 **Shared renders.** Next can answer a request from another request's render, so that request
 records no tags. It then gets the keys most recently built for the same path (`recent`, at most
-1,000 paths per process, the oldest dropped). An entry holds the keys within the limits above, and
+4 MB of heap per process by the handler's estimate, the oldest paths dropped first). An entry is
+needed only while a render is shared, so 4 MB holds over 3 times the 40 requests Cloud Run sends an
+instance at once, even with every entry at its largest. An entry holds the keys within the limits above, and
 whether tags were cut or left out, so in keys mode a request that shares a cut render is sent as
 `private, no-store` too. Only a response the CDN may store, with a status below 400 and a path of at
 most 2,048 characters, is remembered: requests for paths that do not exist, and very long URLs, do not
@@ -563,7 +565,6 @@ is unique, so it would otherwise never hit).
 | A purge over `CACHE_PURGE_MAX_PATHS` clears the whole CDN cache | A tag on more than 200 pages purges every page of the site, tagged or not, and the origin serves them until the CDN refills. Raise the limit to purge by path | README "Limits on purge requests" |
 | Learned-revalidation purge limits | Needs `OUTBOUND_PROXY_ENDPOINT` (no `servedAt` otherwise) and forgets paths past the 5000 most recent. For `revalidatePath('/', 'layout')` it sends one `DELETE` per remembered path, or one full purge when there are more than `CACHE_PURGE_MAX_PATHS` | – |
 | `clearSharedCache()` | Purges the CDN only if it deleted entries. It deletes `tags.json` while the static-route entries it keeps stay, so revalidations no longer find them. It leaves `use-cache/` and `revalidations.json` | – |
-| Surrogate-Key `recent` map size | The map is limited to 1,000 paths, not to a number of bytes. An entry holds at most 8,000 bytes of keys and a path of at most 2,048 characters, so the map holds at most about 10 MB of text, about 20 MB of heap per process | – |
 | Keys mode stops CDN caching of untagged server responses | `getServerSideProps`, dynamic route handlers and API routes that set `s-maxage` have no cache entry and no tags, so keys mode sends them as `private, no-store` unless the app sets a `Surrogate-Key` or `Cache-Tag` on them | README "Cache tags as Surrogate-Key", SITE-6376 |
 
 More on the `use cache` gap. A read on this instance can return outdated data when all of these hold:

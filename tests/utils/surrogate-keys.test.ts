@@ -416,22 +416,29 @@ describe('surrogate-keys capture', () => {
     );
   });
 
-  it('remembers tags for at most 1000 paths, dropping the oldest first', async () => {
+  it('remembers keys within a 4 MB heap budget, dropping the oldest paths first', async () => {
+    const state = () => (globalThis as any)[Symbol.for('@pantheon-systems/nextjs-cache-handler/surrogate-keys')];
     await withServer(
       (req, res) => {
         if (req.headers['x-render'] === '1') {
-          recordResponseTags([`_N_T_${req.url}`]);
+          // 380 keys of 20 characters: about 26 KB of heap by the handler's estimate.
+          recordResponseTags(Array.from({ length: 380 }, (_, i) => `${req.url}-${i}`.padEnd(20, 'k')));
         }
         res.setHeader('Cache-Control', 's-maxage=60');
         res.end('ok');
       },
       async (base) => {
-        for (let i = 0; i <= 1000; i++) {
+        await surrogateKey(`${base}/p0`, { headers: { 'x-render': '1' } });
+        const one = state().recentBytes;
+        await surrogateKey(`${base}/p0`, { headers: { 'x-render': '1' } });
+        expect(state().recentBytes).toBe(one);
+        for (let i = 1; i < 200; i++) {
           await surrogateKey(`${base}/p${i}`, { headers: { 'x-render': '1' } });
         }
+        expect(state().recentBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+        expect(state().recent.size).toBe(Math.floor((4 * 1024 * 1024) / one));
         expect(await surrogateKey(`${base}/p0`)).toBeNull();
-        expect(await surrogateKey(`${base}/p1`)).toBe('_N_T_/p1');
-        expect(await surrogateKey(`${base}/p1000`)).toBe('_N_T_/p1000');
+        expect((await surrogateKey(`${base}/p199`))?.split(' ')).toHaveLength(380);
       }
     );
   });
