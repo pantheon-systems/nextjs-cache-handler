@@ -285,23 +285,39 @@ function remember(pathname: string, tags: Set<string>): void {
   }
 }
 
-/** Replaces Cache-Control on the response and in writeHead's own headers argument, if it has one. */
-function setCacheControl(response: ServerResponse, args: unknown[], value: string): void {
-  response.setHeader('Cache-Control', value);
+/** Replaces a header on the response and in writeHead's own headers argument, if it has one. */
+function replaceHeader(response: ServerResponse, args: unknown[], header: string, value: string): void {
+  response.setHeader(header, value);
+  const lower = header.toLowerCase();
   const headers = args.find((arg) => arg && typeof arg === 'object') as OutgoingHttpHeaders | string[] | undefined;
   if (Array.isArray(headers)) {
     for (let i = 0; i + 1 < headers.length; i += 2) {
-      if (String(headers[i]).toLowerCase() === 'cache-control') {
+      if (String(headers[i]).toLowerCase() === lower) {
         headers[i + 1] = value;
       }
     }
   } else if (headers) {
     for (const name of Object.keys(headers)) {
-      if (name.toLowerCase() === 'cache-control') {
+      if (name.toLowerCase() === lower) {
         headers[name] = value;
       }
     }
   }
+}
+
+function setCacheControl(response: ServerResponse, args: unknown[], value: string): void {
+  replaceHeader(response, args, 'Cache-Control', value);
+}
+
+/**
+ * Keys the app set, with setHeader or in writeHead's own headers: Surrogate-Key (space-separated) and
+ * Cache-Tag (comma-separated, Cloudflare's form). Pantheon's CDN takes keys only from Surrogate-Key,
+ * so Cache-Tag's tags are added there.
+ */
+function appSurrogateKeys(response: ServerResponse, args: unknown[]): string[] {
+  const surrogateKey = headerOf(response, args, 'surrogate-key')?.split(/\s+/) ?? [];
+  const cacheTag = headerOf(response, args, 'cache-tag')?.split(',') ?? [];
+  return [...surrogateKey, ...cacheTag.map((tag) => tag.trim())].filter(Boolean);
 }
 
 function overrideNoStore(response: ServerResponse, args: unknown[], pathname: string, reason: string): void {
@@ -325,16 +341,15 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
   if (!isCdnCacheable(cacheControlOf(response, args))) {
     return;
   }
-  if (tags.length === 0) {
+  // The app's own keys make a response purgeable as much as captured tags do, on any route.
+  const appKeys = appSurrogateKeys(response, args);
+  if (tags.length === 0 && appKeys.length === 0) {
     if (isKeysOnlyPurge() && !hasNoTagsByDesign(pathname)) {
       overrideNoStore(response, args, pathname, 'no tags captured');
     }
     return;
   }
-  const { keys, truncated, dropped } = surrogateKeysFor([
-    ...(headerValue(response.getHeader(HEADER))?.split(/\s+/) ?? []),
-    ...tags,
-  ]);
+  const { keys, truncated, dropped } = surrogateKeysFor([...appKeys, ...tags]);
   if (dropped > 0) {
     if (isKeysOnlyPurge()) {
       overrideNoStore(response, args, pathname, `${dropped} tags not valid as keys`);
@@ -351,7 +366,8 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
     log.warn(`${pathname}: ${HEADER} truncated to ${keys.length} keys (limit ${limits()})`);
   }
   if (keys.length > 0) {
-    response.setHeader(HEADER, keys.join(' '));
+    // Also in writeHead's own headers, which Node applies after setHeader.
+    replaceHeader(response, args, HEADER, keys.join(' '));
     countKeys(keys.length);
     log.debug(`${pathname}: ${HEADER} with ${keys.length} keys`);
   }
@@ -444,9 +460,11 @@ function onUncapturedWriteHead(response: ServerResponse, args: unknown[]): void 
     return;
   }
   const pathname = response.req ? pathnameOf(response.req) : '?';
-  if (!hasNoTagsByDesign(pathname)) {
-    overrideNoStore(response, args, pathname, 'request started before capture loaded');
+  const { keys, truncated, dropped } = surrogateKeysFor(appSurrogateKeys(response, args));
+  if (hasNoTagsByDesign(pathname) || (keys.length > 0 && !truncated && dropped === 0)) {
+    return;
   }
+  overrideNoStore(response, args, pathname, 'request started before capture loaded');
 }
 
 /**

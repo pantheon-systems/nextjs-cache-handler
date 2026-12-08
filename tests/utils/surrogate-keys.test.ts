@@ -321,6 +321,44 @@ describe('surrogate-keys capture', () => {
     );
   });
 
+  it('adds the recorded tags to a Surrogate-Key the app passed to writeHead', async () => {
+    await withServer(
+      (req, res) => {
+        recordResponseTags(['posts']);
+        if (req.url === '/object') {
+          res.writeHead(200, { 'Cache-Control': 's-maxage=60', 'Surrogate-Key': 'app-key' });
+        } else {
+          res.writeHead(200, ['Cache-Control', 's-maxage=60', 'Surrogate-Key', 'app-key']);
+        }
+        res.end('ok');
+      },
+      async (base) => {
+        expect(await surrogateKey(`${base}/object`)).toBe('app-key posts');
+        expect(await surrogateKey(`${base}/array`)).toBe('app-key posts');
+      }
+    );
+  });
+
+  it('adds the tags of a Cache-Tag the app set to Surrogate-Key', async () => {
+    await withServer(
+      (req, res) => {
+        recordResponseTags(['posts']);
+        if (req.url === '/write-head') {
+          res.writeHead(200, { 'Cache-Control': 's-maxage=60', 'Cache-Tag': 'product-7, products' });
+        } else {
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.setHeader('Surrogate-Key', 'app-key');
+          res.setHeader('Cache-Tag', 'product-7,products');
+        }
+        res.end('ok');
+      },
+      async (base) => {
+        expect(await surrogateKey(`${base}/set-header`)).toBe('app-key posts product-7 products');
+        expect(await surrogateKey(`${base}/write-head`)).toBe('posts product-7 products');
+      }
+    );
+  });
+
   it('gives a request that shared another render the tags last seen for its path', async () => {
     await withServer(
       (req, res) => {
@@ -514,6 +552,53 @@ describe('surrogate-keys capture', () => {
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
     });
 
+    it('keeps an untagged response cacheable when the app set its own Surrogate-Key', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const appKeys: Handler = (req, res) => {
+        if (req.url === '/write-head') {
+          res.writeHead(200, { 'Cache-Control': 's-maxage=60', 'Surrogate-Key': 'product-7 products' });
+        } else {
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.setHeader('Surrogate-Key', 'product-7 products');
+        }
+        res.end('ok');
+      };
+      await withServer(appKeys, async (base) => {
+        for (const path of ['/set-header', '/write-head']) {
+          expect(await cacheControl(`${base}${path}`)).toBe('s-maxage=60');
+          expect(await surrogateKey(`${base}${path}`)).toBe('product-7 products');
+        }
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+    });
+
+    it('keeps an untagged response cacheable when the app set its own Cache-Tag', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const appTags: Handler = (_req, res) => {
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.setHeader('Cache-Tag', 'product-7, products');
+        res.end('ok');
+      };
+      await withServer(appTags, async (base) => {
+        expect(await cacheControl(`${base}/a`)).toBe('s-maxage=60');
+        expect(await surrogateKey(`${base}/a`)).toBe('product-7 products');
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+    });
+
+    it('sends an untagged response whose own Surrogate-Key is not valid as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const appKeys: Handler = (_req, res) => {
+        res.setHeader('Cache-Control', 's-maxage=60');
+        res.setHeader('Surrogate-Key', `products ${'k'.repeat(300)}`);
+        res.end('ok');
+      };
+      await withServer(appKeys, async (base) => {
+        expect(await cacheControl(`${base}/a`)).toBe('private, no-store');
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+    });
+
     it('sends a cacheable page with no tags as private, no-store and counts it', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       await withServer(server, async (base) => {
@@ -645,6 +730,29 @@ describe('surrogate-keys capture', () => {
         }
       );
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+    });
+
+    it('keeps a response that started before capture loaded when the app set its own Surrogate-Key', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      uninstallSurrogateKeyCapture();
+      let release!: () => void;
+      const loaded = new Promise<void>((resolve) => (release = resolve));
+      await withServer(
+        async (_req, res) => {
+          await loaded;
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.setHeader('Surrogate-Key', 'products');
+          res.end('ok');
+        },
+        async (base) => {
+          const pending = cacheControl(`${base}/first`);
+          await delay(20);
+          installSurrogateKeyCapture();
+          release();
+          expect(await pending).toBe('s-maxage=60');
+        }
+      );
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
     });
 
     it('reaches a response in flight whose writeHead was saved before capture loaded', async () => {

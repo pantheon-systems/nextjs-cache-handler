@@ -425,8 +425,12 @@ A miss, or an entry whose tags expired, records nothing.
 (`isCdnCacheable`: a positive `s-maxage`, and none of `private`, `no-store`, `no-cache`). Pantheon's
 CDN does not store a response with `max-age` alone (optimized images aside, which carry no tags), so
 such a response gets no header and keys mode leaves it to browsers. The keys are the request's tags
-plus any `Surrogate-Key` the app already set, without tags that are empty, longer than 256 characters, or not printable ASCII
-without spaces and commas, deduplicated and sorted. Tags are not encoded, because the purge sends
+plus the keys of any `Surrogate-Key` the app set and the tags of any `Cache-Tag` (comma-separated),
+with `setHeader` or in `writeHead`'s own headers, on any route. Pantheon's CDN takes keys only from
+`Surrogate-Key`, so a `Cache-Tag` matters only through this.
+Tags and keys that are empty, longer than 256 characters, or not printable ASCII without spaces and
+commas are left out; the rest are deduplicated and sorted, and the result replaces the header in both
+places, since Node applies `writeHead`'s headers after `setHeader`. Tags are not encoded, because the purge sends
 the same string.
 
 **Limits.** At most `CACHE_SURROGATE_KEYS_MAX` keys (default 380, at most 385) and 8,000 bytes are
@@ -447,15 +451,15 @@ not change which purges are sent. A response with a positive `s-maxage` is sent 
 
 | Reason | Where |
 |---|---|
-| No tags captured, except under `/_next/static/` and the image optimizer (`/_next/image`), which a new build's full purge covers | `setSurrogateKey` |
-| A tag is not valid as a key | `setSurrogateKey` |
+| No tags captured and no `Surrogate-Key` or `Cache-Tag` set by the app, except under `/_next/static/` and the image optimizer (`/_next/image`), which a new build's full purge covers | `setSurrogateKey` |
+| A tag, or a key the app set, is not valid | `setSurrogateKey` |
 | The tags are over either limit | `setSurrogateKey` |
 | Setting the header threw | `failClosed` |
-| The request started before the capture was installed (cold start without the `--import` preload) | `ServerResponse.prototype.writeHead` wrapper, and a wrapper on each response already in flight when the module loads, since Next's compression keeps the original `writeHead` |
+| The request started before the capture was installed (cold start without the `--import` preload), and the app set no valid `Surrogate-Key` or `Cache-Tag` within the limits | `ServerResponse.prototype.writeHead` wrapper, and a wrapper on each response already in flight when the module loads, since Next's compression keeps the original `writeHead` |
 
 Each one logs a warning and counts in `noStoreOverrides`. Outside keys mode, invalid tags are left
-out and the keys within the limits are sent, each with a warning, and untagged responses are sent
-unchanged.
+out and the keys within the limits are sent, each with a warning, and untagged responses without a
+`Surrogate-Key` or `Cache-Tag` of their own are sent unchanged.
 
 **`CACHE_STALE_NO_CDN=on`** (independent of the other switches) sends a GET or HEAD response with a
 positive `s-maxage` that Next marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`,
@@ -553,8 +557,7 @@ is unique, so it would otherwise never hit).
 | Learned-revalidation purge limits | Needs `OUTBOUND_PROXY_ENDPOINT` (no `servedAt` otherwise) and forgets paths past the 5000 most recent. For `revalidatePath('/', 'layout')` it sends one `DELETE` per remembered path, or one full purge when there are more than `CACHE_PURGE_MAX_PATHS` | – |
 | `clearSharedCache()` | Purges the CDN only if it deleted entries. It deletes `tags.json` while the static-route entries it keeps stay, so revalidations no longer find them. It leaves `use-cache/` and `revalidations.json` | – |
 | Surrogate-Key `recent` map size | Each of up to 1,000 paths per process keeps its complete tag list (about 71 KB for a page with 300 tags of 240 characters). Every response with tags is remembered, 404s and responses the CDN can't store included, so requests for paths that do not exist push real pages out | – |
-| Keys mode ignores an app's own `Surrogate-Key` on untagged responses | An untagged response with `s-maxage` and a `Surrogate-Key` the app set is sent as `private, no-store`; the app's keys are kept only when tags were captured too | – |
-| Keys mode stops CDN caching of untagged server responses | `getServerSideProps`, dynamic route handlers and API routes that set `s-maxage` have no cache entry and no tags, so keys mode sends them as `private, no-store` | README "Cache tags as Surrogate-Key", SITE-6376 |
+| Keys mode stops CDN caching of untagged server responses | `getServerSideProps`, dynamic route handlers and API routes that set `s-maxage` have no cache entry and no tags, so keys mode sends them as `private, no-store` unless the app sets a `Surrogate-Key` or `Cache-Tag` on them | README "Cache tags as Surrogate-Key", SITE-6376 |
 | Keys-mode override warnings are not rate-limited | Each override logs one plain-text warning, so a busy cacheable route logs one line per request | – |
 
 More on the `use cache` gap. A read on this instance can return outdated data when all of these hold:
