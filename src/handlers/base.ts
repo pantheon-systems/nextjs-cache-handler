@@ -15,7 +15,12 @@ import { createLogger, type Logger } from '../utils/logger.js';
 import { loadBuildPrerenderTags, loadBuildTime, NORMALIZED_MTIME_BEFORE } from '../utils/build-prerender-tags.js';
 import type { SharedRevalidationMap } from '../utils/shared-revalidations.js';
 import { areTagsExpired, getTagRevalidation, nextChecksFetchTags, setTagRevalidation } from '../utils/tags-manifest.js';
-import { pagesRouterTags, recordResponseTags, tagsFromHeaders } from '../utils/surrogate-keys.js';
+import {
+  isRecordingResponseTags,
+  pagesRouterTags,
+  recordResponseTags,
+  tagsFromHeaders,
+} from '../utils/surrogate-keys.js';
 import { cacheKeyToPurgePath } from '../utils/route-paths.js';
 
 // Process-wide, in-flight-or-finished build invalidation check (see initialize()).
@@ -410,22 +415,28 @@ export abstract class BaseCacheHandler {
     return tags;
   }
 
-  /** Records a page, route handler or Pages Router entry's tags for the current response's Surrogate-Key. */
+  /**
+   * Records a page, route handler or Pages Router entry's tags for the current response's Surrogate-Key.
+   * Never throws: it runs inside get()'s hit decision and before set()'s write.
+   */
   private recordRouteTags(cacheKey: string, entry: CacheHandlerValue): void {
-    const value = (entry.value ?? null) as { kind?: string; headers?: unknown } | null;
-    const kind = value?.kind ?? '';
-    // Pages Router entries, with a redirect or a notFound (stored as null), carry no Next tags;
-    // the page and its /_next/data JSON share this entry.
-    const isPagesEntry = value === null || kind === 'PAGES' || kind === 'REDIRECT';
-    if (!isPagesEntry && !ROUTE_KINDS.has(kind)) {
+    if (!isRecordingResponseTags()) {
       return;
     }
-    const pagePath = isPagesEntry ? cacheKeyToPurgePath(cacheKey) : null;
-    recordResponseTags([
-      ...(entry.tags ?? []),
-      ...tagsFromHeaders(value?.headers),
-      ...(pagePath ? pagesRouterTags(pagePath) : []),
-    ]);
+    try {
+      const value = (entry.value ?? null) as { kind?: string; headers?: unknown } | null;
+      const kind = value?.kind ?? '';
+      // Pages Router entries, with a redirect or a notFound (stored as null), carry no Next tags;
+      // the page and its /_next/data JSON share this entry.
+      const isPagesEntry = value === null || kind === 'PAGES' || kind === 'REDIRECT';
+      if (!isPagesEntry && !ROUTE_KINDS.has(kind)) {
+        return;
+      }
+      const pagePath = isPagesEntry ? cacheKeyToPurgePath(cacheKey) : null;
+      recordResponseTags(entry.tags, tagsFromHeaders(value?.headers), pagePath ? pagesRouterTags(pagePath) : null);
+    } catch (error) {
+      this.log.warn(`Could not record the tags of ${cacheKey}:`, error);
+    }
   }
 
   /**

@@ -442,7 +442,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       const entry = deserializeUseCacheEntry(remembered);
       if (!this.isExpired(entry)) {
         log.debug(`HIT (memory): ${cacheKey}`);
-        recordResponseTags([...(entry.tags ?? []), ...(softTags ?? [])]);
+        recordResponseTags(entry.tags, softTags);
         return entry;
       }
       this.memory.delete(cacheKey);
@@ -494,7 +494,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
 
       log.debug(`HIT: ${cacheKey}`);
       this.memory.set(cacheKey, stored, data.length);
-      recordResponseTags([...(entry.tags ?? []), ...(softTags ?? [])]);
+      recordResponseTags(entry.tags, softTags);
 
       return entry;
     } catch (error) {

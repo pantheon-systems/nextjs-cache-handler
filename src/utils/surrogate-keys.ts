@@ -39,6 +39,8 @@ export const DEFAULT_SURROGATE_KEYS_MAX = 380;
 export const SURROGATE_KEY_MAX_BYTES = 8000;
 /** How often the metrics summary line is logged. */
 const METRICS_INTERVAL_MS = 60_000;
+/** Per-response warnings: one per path per interval, and at most this many per interval in all. */
+const WARNINGS_PER_INTERVAL = 100;
 /** Upper bounds of the keys-per-response histogram buckets. */
 const KEYS_BUCKETS = [1, 5, 10, 25, 50, 100, 250, 500, 1000];
 
@@ -77,6 +79,8 @@ interface CaptureState {
   inFlight: WeakSet<ServerResponse>;
   /** ServerResponse.prototype.writeHead before the boot-gap wrapper, while it is installed. */
   originalWriteHead: ServerResponse['writeHead'] | null;
+  /** Paths warned about in the current interval, and when the interval started. */
+  warned: { since: number; paths: Set<string> };
 }
 
 // Next can load this package more than once (cacheHandler, cacheHandlers, bundled copies):
@@ -94,6 +98,7 @@ function getState(): CaptureState {
     captured: new WeakSet(),
     inFlight: new WeakSet(),
     originalWriteHead: null,
+    warned: { since: 0, paths: new Set() },
   };
   return holder[STATE_KEY];
 }
@@ -151,15 +156,30 @@ function countKeys(count: number): void {
   metrics.keysPerResponse[bucket] = (metrics.keysPerResponse[bucket] ?? 0) + 1;
 }
 
-/** Records `tags` against the HTTP request currently being handled, if any. */
-export function recordResponseTags(tags: Iterable<string> | undefined | null): void {
+/** Whether a request is being captured here, so recording tags would have an effect. */
+export function isRecordingResponseTags(): boolean {
+  return getState().storage.getStore() !== undefined;
+}
+
+/**
+ * Records the tags in each list against the HTTP request currently being handled, if any. Never
+ * throws, and a list that can't be read does not stop the others: callers record inside their cache
+ * hit and write decisions, which a failure here must not change.
+ */
+export function recordResponseTags(...lists: (Iterable<string> | undefined | null)[]): void {
   const context = getState().storage.getStore();
-  if (!context || !tags) {
+  if (!context) {
     return;
   }
-  for (const tag of tags) {
-    if (tag) {
-      context.tags.add(tag);
+  for (const tags of lists) {
+    try {
+      for (const tag of tags ?? []) {
+        if (typeof tag === 'string' && tag) {
+          context.tags.add(tag);
+        }
+      }
+    } catch (error) {
+      log.warn('Could not record response tags:', error);
     }
   }
 }
@@ -320,10 +340,31 @@ function appSurrogateKeys(response: ServerResponse, args: unknown[]): string[] {
   return [...surrogateKey, ...cacheTag.map((tag) => tag.trim())].filter(Boolean);
 }
 
+/**
+ * Logs a warning about one response as a JSON line with a severity, at most once per path per
+ * interval and WARNINGS_PER_INTERVAL times in all, so a busy route does not log on every request.
+ * The metrics line still counts every occurrence.
+ */
+function warnForPath(pathname: string, message: string): void {
+  const { warned } = getState();
+  const now = Date.now();
+  if (now - warned.since >= METRICS_INTERVAL_MS) {
+    warned.since = now;
+    warned.paths.clear();
+  }
+  if (warned.paths.has(pathname) || warned.paths.size >= WARNINGS_PER_INTERVAL) {
+    return;
+  }
+  warned.paths.add(pathname);
+  console.warn(
+    JSON.stringify({ severity: 'WARNING', message: `[SurrogateKeys] ${pathname}: ${message}`, logger: 'SurrogateKeys' })
+  );
+}
+
 function overrideNoStore(response: ServerResponse, args: unknown[], pathname: string, reason: string): void {
   setCacheControl(response, args, 'private, no-store');
   getState().metrics.noStoreOverrides++;
-  log.warn(`${pathname}: sent as private, no-store (${reason}), so the CDN keeps no copy it can't purge by key`);
+  warnForPath(pathname, `sent as private, no-store (${reason}), so the CDN keeps no copy it can't purge by key`);
 }
 
 function limits(): string {
@@ -355,7 +396,7 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
       overrideNoStore(response, args, pathname, `${dropped} tags not valid as keys`);
       return;
     }
-    log.warn(`${pathname}: ${dropped} tags not valid as ${HEADER} keys were left out`);
+    warnForPath(pathname, `${dropped} tags not valid as ${HEADER} keys were left out`);
   }
   if (truncated) {
     getState().metrics.truncations++;
@@ -363,7 +404,7 @@ function setSurrogateKey(request: IncomingMessage, response: ServerResponse, con
       overrideNoStore(response, args, pathname, `tags over the ${HEADER} limit of ${limits()}`);
       return;
     }
-    log.warn(`${pathname}: ${HEADER} truncated to ${keys.length} keys (limit ${limits()})`);
+    warnForPath(pathname, `${HEADER} truncated to ${keys.length} keys (limit ${limits()})`);
   }
   if (keys.length > 0) {
     // Also in writeHead's own headers, which Node applies after setHeader.
@@ -552,6 +593,7 @@ export function uninstallSurrogateKeyCapture(): void {
   }
   state.recent.clear();
   state.metrics = emptyMetrics();
+  state.warned = { since: 0, paths: new Set() };
 }
 
 installSurrogateKeyCapture();

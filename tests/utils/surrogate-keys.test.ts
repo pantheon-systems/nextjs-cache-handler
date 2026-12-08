@@ -8,6 +8,7 @@ import {
   isCdnCacheable,
   surrogateKeysFor,
   resolveSurrogateKeysMax,
+  isRecordingResponseTags,
   DEFAULT_SURROGATE_KEYS_MAX,
   SURROGATE_KEYS_CEILING,
   SURROGATE_KEY_MAX_BYTES,
@@ -357,6 +358,44 @@ describe('surrogate-keys capture', () => {
         expect(await surrogateKey(`${base}/write-head`)).toBe('posts product-7 products');
       }
     );
+  });
+
+  it('records the other lists when one cannot be read, and never throws', async () => {
+    const broken = {
+      [Symbol.iterator](): Iterator<string> {
+        throw new Error('broken entry');
+      },
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await withServer(
+        (_req, res) => {
+          expect(() => recordResponseTags(broken, ['posts'])).not.toThrow();
+          res.setHeader('Cache-Control', 's-maxage=60');
+          res.end('ok');
+        },
+        async (base) => {
+          expect(await surrogateKey(`${base}/a`)).toBe('posts');
+        }
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reports whether a request is being captured', async () => {
+    expect(isRecordingResponseTags()).toBe(false);
+    let inside = false;
+    await withServer(
+      (_req, res) => {
+        inside = isRecordingResponseTags();
+        res.end('ok');
+      },
+      async (base) => {
+        await fetch(`${base}/a`).then((r) => r.text());
+      }
+    );
+    expect(inside).toBe(true);
   });
 
   it('gives a request that shared another render the tags last seen for its path', async () => {
@@ -823,6 +862,64 @@ describe('surrogate-keys capture', () => {
         });
       }
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+    });
+  });
+
+  describe('per-response warnings', () => {
+    const untagged: Handler = (_req, res) => {
+      res.setHeader('Cache-Control', 's-maxage=60');
+      res.end('ok');
+    };
+
+    function warningLines(warn: ReturnType<typeof vi.spyOn>): Record<string, unknown>[] {
+      return warn.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.startsWith('{'))
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+    }
+
+    it('logs one JSON warning with a severity per path per interval, and counts every override', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const now = vi.spyOn(Date, 'now');
+      try {
+        now.mockReturnValue(1_000_000);
+        await withServer(untagged, async (base) => {
+          for (let i = 0; i < 5; i++) {
+            await fetch(`${base}/api/a`).then((r) => r.text());
+          }
+          await fetch(`${base}/api/b`).then((r) => r.text());
+          now.mockReturnValue(1_000_000 + 60_000);
+          await fetch(`${base}/api/a`).then((r) => r.text());
+        });
+        const lines = warningLines(warn);
+        expect(lines.map((line) => line.message)).toEqual([
+          "[SurrogateKeys] /api/a: sent as private, no-store (no tags captured), so the CDN keeps no copy it can't purge by key",
+          "[SurrogateKeys] /api/b: sent as private, no-store (no tags captured), so the CDN keeps no copy it can't purge by key",
+          "[SurrogateKeys] /api/a: sent as private, no-store (no tags captured), so the CDN keeps no copy it can't purge by key",
+        ]);
+        expect(lines.every((line) => line.severity === 'WARNING' && line.logger === 'SurrogateKeys')).toBe(true);
+        expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(7);
+      } finally {
+        now.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
+    it('logs at most 100 warnings per interval in all', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await withServer(untagged, async (base) => {
+          for (let i = 0; i < 105; i++) {
+            await fetch(`${base}/p${i}`).then((r) => r.text());
+          }
+        });
+        expect(warningLines(warn)).toHaveLength(100);
+        expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(105);
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 

@@ -419,7 +419,9 @@ one subscriber.
 | `use cache` (`use-cache/gcs.ts`, `use-cache/file.ts`) | `get()` hit from memory or storage | The entry's tags and the soft tags Next passes (the route's implicit `_N_T_` tags) |
 | `use cache` | `set()` at run time | The entry's tags |
 
-A miss, or an entry whose tags expired, records nothing.
+A miss, or an entry whose tags expired, records nothing. Recording runs inside `get()`'s hit decision
+and before `set()`'s write, so it returns at once when no request is being captured and catches its
+own errors: a tag list that can't be read is skipped, and the hit or write goes ahead.
 
 **At `writeHead`.** The header is set only when `Cache-Control` lets the CDN store the response
 (`isCdnCacheable`: a positive `s-maxage`, and none of `private`, `no-store`, `no-cache`). Pantheon's
@@ -457,7 +459,8 @@ not change which purges are sent. A response with a positive `s-maxage` is sent 
 | Setting the header threw | `failClosed` |
 | The request started before the capture was installed (cold start without the `--import` preload), and the app set no valid `Surrogate-Key` or `Cache-Tag` within the limits | `ServerResponse.prototype.writeHead` wrapper, and a wrapper on each response already in flight when the module loads, since Next's compression keeps the original `writeHead` |
 
-Each one logs a warning and counts in `noStoreOverrides`. Outside keys mode, invalid tags are left
+Each one counts in `noStoreOverrides` and logs a JSON warning with a severity, at most once per path
+per minute and 100 times a minute in all, so a busy route does not log one line per request. Outside keys mode, invalid tags are left
 out and the keys within the limits are sent, each with a warning, and untagged responses without a
 `Surrogate-Key` or `Cache-Tag` of their own are sent unchanged.
 
@@ -558,7 +561,6 @@ is unique, so it would otherwise never hit).
 | `clearSharedCache()` | Purges the CDN only if it deleted entries. It deletes `tags.json` while the static-route entries it keeps stay, so revalidations no longer find them. It leaves `use-cache/` and `revalidations.json` | – |
 | Surrogate-Key `recent` map size | Each of up to 1,000 paths per process keeps its complete tag list (about 71 KB for a page with 300 tags of 240 characters). Every response with tags is remembered, 404s and responses the CDN can't store included, so requests for paths that do not exist push real pages out | – |
 | Keys mode stops CDN caching of untagged server responses | `getServerSideProps`, dynamic route handlers and API routes that set `s-maxage` have no cache entry and no tags, so keys mode sends them as `private, no-store` unless the app sets a `Surrogate-Key` or `Cache-Tag` on them | README "Cache tags as Surrogate-Key", SITE-6376 |
-| Keys-mode override warnings are not rate-limited | Each override logs one plain-text warning, so a busy cacheable route logs one line per request | – |
 
 More on the `use cache` gap. A read on this instance can return outdated data when all of these hold:
 

@@ -161,7 +161,7 @@ export class UseCacheFileHandler implements UseCacheHandler {
       }
 
       log.debug(`HIT: ${cacheKey}`);
-      recordResponseTags([...(entry.tags ?? []), ...(softTags ?? [])]);
+      recordResponseTags(entry.tags, softTags);
 
       return entry;
     } catch (error) {
