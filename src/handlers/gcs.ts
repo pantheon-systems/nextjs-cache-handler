@@ -37,6 +37,7 @@ import {
 import { createLogger, summarizeList } from '../utils/logger.js';
 import { getEnvironmentPrefix } from '../utils/environment-prefix.js';
 import { cacheKeyToPurgePath, implicitTagsToPurgePaths } from '../utils/route-paths.js';
+import { lastSentWithKey } from '../utils/surrogate-keys.js';
 import {
   flushSharedRevalidations,
   getSharedRevalidations,
@@ -814,25 +815,40 @@ export class GcsCacheHandler extends BaseCacheHandler {
     }
   }
 
-  /** Purge the paths of `tags` that this process served from the cache after they were revalidated elsewhere. */
+  /**
+   * Purge what this process may have put back in the CDN after `tags` were revalidated elsewhere and
+   * before it learned of it. By path (paths, both): the paths of `tags` it served from the cache since.
+   * By key (both, keys): each of `tags` it sent in a cacheable response's Surrogate-Key since; in keys
+   * mode the tags map is not read.
+   */
   private async purgeServedAfterRevalidation(tags: string[]): Promise<void> {
     const clearer = this.edgeCacheClearer;
     if (!clearer) {
       return;
     }
-    const since = Math.min(...tags.map((tag) => this.revalidations.get(tag)?.at ?? Date.now())) - SERVED_SKEW_MS;
-    const { paths: candidates } = this.purgeTarget(tags, await this.findAffectedKeys(tags));
-    const paths = candidates.filter((path) => (servedAt.get(path) ?? 0) >= since);
-    if (paths.length === 0) {
+    const mode = resolvePurgeMode();
+    const since = (tag: string) => (this.revalidations.get(tag)?.at ?? Date.now()) - SERVED_SKEW_MS;
+
+    const keys = mode === 'paths' ? [] : tags.filter((tag) => (lastSentWithKey(tag) ?? -Infinity) >= since(tag));
+    let paths: string[] = [];
+    if (mode !== 'keys') {
+      const earliest = Math.min(...tags.map(since));
+      const { paths: candidates } = this.purgeTarget(tags, await this.findAffectedKeys(tags));
+      paths = candidates.filter((path) => (servedAt.get(path) ?? 0) >= earliest);
+    }
+    if (keys.length === 0 && paths.length === 0) {
       return;
     }
-    this.log.debug(`Purging edge paths served before learning of ${tags.join(', ')}: ${summarizeList(paths)}`);
-    await clearer.clearPaths(paths);
+    this.log.debug(
+      `Purging what this process served before learning of ${tags.join(', ')}: ` +
+        `keys ${summarizeList(keys) || '(none)'}; paths ${summarizeList(paths) || '(none)'}`
+    );
+    await Promise.all([clearer.clearKeys(keys), clearer.clearPaths(paths)]);
   }
 
-  /** Remember what this process serves, for purgeServedAfterRevalidation. */
+  /** Remember what this process serves, for purgeServedAfterRevalidation's path purges. */
   protected override onServed(cacheKey: string, cacheType: CacheEntryType): void {
-    if (!this.edgeCacheClearer || cacheType === 'image') {
+    if (!this.edgeCacheClearer || cacheType === 'image' || resolvePurgeMode() === 'keys') {
       return;
     }
     const routePath = cacheKeyToPurgePath(cacheKey);

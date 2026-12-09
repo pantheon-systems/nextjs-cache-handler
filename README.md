@@ -115,7 +115,7 @@ interface CacheHandlerConfig {
 | `CACHE_PURGE_MAX_PATHS` | Most path purges outstanding per server process (default `200`, minimum `1`): the paths a purge adds plus those still waiting to be sent. A purge that would take the total over it clears the site's whole CDN cache with one request instead. See [Edge Cache Clearing](#edge-cache-clearing). | Optional |
 | `CACHE_SURROGATE_KEYS` | `on` puts each CDN-cacheable response's Next.js cache tags in a `Surrogate-Key` header, so the key purges `revalidateTag()` sends match the page at the CDN. Any other value, or unset, is off. See [Cache tags as Surrogate-Key](#cache-tags-as-surrogate-key). | Optional |
 | `CACHE_SURROGATE_KEYS_MAX` | Most keys in one `Surrogate-Key` header (default `380`, minimum `1`, maximum `385`). Tags are sorted and the rest are left out. The header is also limited to 8,000 bytes. | Optional |
-| `CACHE_PURGE_MODE` | What a revalidation purges at the CDN: `paths` (default), `both` or `keys`, case ignored. `paths` and `both` purge the URLs of the affected pages and each tag as a key. `keys` purges each revalidated tag as a key alone; see [Edge Cache Clearing](#edge-cache-clearing). `keys` also sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or it has no tags and no `Surrogate-Key` or `Cache-Tag` of its own, so the CDN keeps no copy a key purge can't reach. `keys` needs `CACHE_SURROGATE_KEYS=on`: without it, the handler logs a warning and uses `both`. Any other value logs a warning and uses `paths`. | Optional |
+| `CACHE_PURGE_MODE` | What a revalidation purges at the CDN: `paths` (default), `both` or `keys`, case ignored. `paths` purges the URLs of the affected pages and each tag as a key. `both` does the same and, for a revalidation another process made, also sends the key purges `keys` sends. `keys` purges each revalidated tag as a key alone; see [Edge Cache Clearing](#edge-cache-clearing). `keys` also sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or it has no tags and no `Surrogate-Key` or `Cache-Tag` of its own, so the CDN keeps no copy a key purge can't reach. `keys` needs `CACHE_SURROGATE_KEYS=on`: without it, the handler logs a warning and uses `both`. Any other value logs a warning and uses `paths`. | Optional |
 | `CACHE_STALE_NO_CDN` | `on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, so the CDN never stores a page already known to be stale. Optimized images are left as they are. It raises origin load for stale-while-revalidate pages. Works without `CACHE_SURROGATE_KEYS`. | Optional |
 | `CACHE_BUILD_INVALIDATION` | `off` stops a new build from deleting `route-cache/` (it still records the build, purges the CDN and removes earlier builds' keys from the tags map), for when the delete itself is the problem. Entries from earlier builds are still never served; they only take up storage until a deploy runs without `off`. Any other value, or unset, deletes as usual. | Optional |
 | `CACHE_GCS_API_ENDPOINT` | Base URL of a GCS emulator for the GCS handlers to use instead of GCS, such as `http://localhost:4443` for [fake-gcs-server](https://github.com/fsouza/fake-gcs-server); the integration tests use it. `STORAGE_EMULATOR_HOST` does not work for this: the storage library builds API and upload URLs from it differently, so no value serves both. Requests to it are sent without credentials, so it is ignored, with an error, on Cloud Run (when `K_SERVICE` is set). | Optional (testing only) |
@@ -380,6 +380,12 @@ it finds on its first read are skipped, because it had not served any pages
 before then.) The second purge in step 3 is a backstop, for a process that served the
 old page and then received no further requests.
 
+With `CACHE_PURGE_MODE=keys`, that purge is by key, and no paths: each revalidated
+tag the process sent in a cacheable response's `Surrogate-Key` since the
+revalidation. A process remembers when it last sent each key, within about 4 MB
+of memory, forgetting the least recently sent first. With `both`, it sends those
+key purges as well as the path purges.
+
 A server action that revalidates responds after step 2; step 3 runs on a timer.
 Second purges that come due within 1 s of each other are sent together, each
 path and key once, so a burst of revalidations sends about one purge per second
@@ -468,9 +474,9 @@ When deployed on Pantheon, the cache handlers automatically clear the CDN edge c
 - `revalidatePath()` calls (clears the specific path from the CDN)
 - ISR regeneration storing a page (clears that page's paths)
 - A new build, when a starting process detects it (clears the whole CDN)
-- Another instance's revalidation, once this process reads it (clears the paths this process served from cache since)
+- Another instance's revalidation, once this process reads it (clears the paths this process served from cache since, or in keys mode the tags it sent as keys since)
 
-With `CACHE_PURGE_MODE=keys` (which needs `CACHE_SURROGATE_KEYS=on`), `revalidateTag()` and `revalidatePath()` purge each revalidated tag as a key, and no paths. Every response the CDN stores then carries its tags, so a tag's key reaches each page it affects, however many there are and whichever process cached them, and the tag-to-keys mapping is not read. `revalidatePath()` purges its `_N_T_<path>` tag, and `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole CDN. The other purges in the list above still go by path.
+With `CACHE_PURGE_MODE=keys` (which needs `CACHE_SURROGATE_KEYS=on`), `revalidateTag()` and `revalidatePath()` purge each revalidated tag as a key, and no paths. Every response the CDN stores then carries its tags, so a tag's key reaches each page it affects, however many there are and whichever process cached them, and the tag-to-keys mapping is not read. `revalidatePath()` purges its `_N_T_<path>` tag, and `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole CDN. A process that reads another's revalidation purges the tags it sent as keys since then (see [Revalidations across processes](#revalidations-across-processes)). ISR regeneration still purges by path.
 
 Edge cache clearing is enabled when the `OUTBOUND_PROXY_ENDPOINT` environment variable is set (automatically configured on Pantheon). `revalidateTag()` and `revalidatePath()` wait for the first purge, and a new build waits for its full purge before the process serves its first request, in both cases for at most 10 s (see below); the other purges run in the background. A failed purge never fails the cache operation.
 

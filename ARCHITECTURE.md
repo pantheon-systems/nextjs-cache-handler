@@ -22,6 +22,7 @@ flowchart LR
     served["servedAt<br/>route path → last time served from cache"]
     ucmem["use cache memory entries<br/>LRU, CACHE_USE_CACHE_MEMORY_MB"]
     recent["Surrogate-Key recent keys<br/>path → keys, up to 4 MB (section 5)"]
+    sent["Surrogate-Key sent keys (both, keys modes)<br/>key → last time sent, up to 4 MB (section 3)"]
   end
   inst1 -.-> proc
 
@@ -170,13 +171,21 @@ build prerenders' tags (`needsAffectedKeys`), and builds no paths: each response
 carries its tags as `Surrogate-Key` (section 5), so a tag's key reaches every page it affects,
 whichever instance cached it. `revalidatePath` arrives as `_N_T_<path>` tags and is purged as those keys;
 `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole
-site. The purge by an instance that learned of a revalidation, the `tags.json` flush purge and the
-ISR purge still go by path.
+site. The `tags.json` flush purge and the ISR purge still go by path.
 
 When an instance learns of a revalidation made elsewhere (`SharedRevalidations.setOnLearned` →
 `purgeServedAfterRevalidation`), it purges only the paths it served from its cache since that
 revalidation, allowing 1 s of clock skew. An instance that served none of them does not send a purge, and a
 `revalidatePath('/', 'layout')` does not make every instance purge the whole site.
+
+In keys mode it purges by key instead: each revalidated tag it sent in a cacheable response's
+`Surrogate-Key` since that tag's revalidation (`lastSentWithKey`), and no paths. It does not read
+`tags.json` or record `servedAt`. `setSurrogateKey` records each key it sends (`rememberSentKeys` in
+`surrogate-keys.ts`) in `both` and `keys` modes, so pages served from the build prerenders are covered
+too. The record is limited to 4 MB of heap per process, counted as each key's length plus 80 bytes
+(measured: 73), and the least recently sent keys are forgotten first; a key forgotten before the
+instance learns of the revalidation is not purged. In `both` mode the instance sends these key purges
+as well as its path purges.
 
 Unlike the second purge, this one needs no timer. It usually starts inside the request whose cache
 read refreshed `revalidations.json`, so it has CPU, and that read does not wait for it to finish.
@@ -196,7 +205,7 @@ What each step depends on:
 | Store revalidation | `shared-revalidations.ts`, `revalidateTag` in `base.ts` | Retried on later reads and at `flushSharedTagsMapping()`; the second purge waits for the store (`whenStored` in `onRevalidateComplete`, `gcs.ts`). Other instances keep serving the old page until the store succeeds. |
 | Read tags map | `readTagsMapping` in `gcs.ts` | Logged; the tags, the implicit `_N_T_` paths, this process's own keys and build prerenders are still purged, but keys only other instances flushed are missed. Not read in keys mode. |
 | First purge | `purgeNow` in `gcs.ts`, `clearPaths` and `clearKeys` in `edge-cache-clear.ts` | One request per path up to `CACHE_PURGE_MAX_PATHS`, one full purge above it; in keys mode, one request per tag and no paths; no retry. Started inside the request, so it has CPU; the request waits for it at most 10 s, and what is still queued then is sent when the instance next has CPU. |
-| Purge by an instance that learned of it | `shared-revalidations.ts` (`notifyLearned`), `purgeServedAfterRevalidation` in `gcs.ts` | Logged, never rejects; one request per path, no retry. Skipped for revalidations found on the instance's first read, and never covers build-prerender hits. |
+| Purge by an instance that learned of it | `shared-revalidations.ts` (`notifyLearned`), `purgeServedAfterRevalidation` in `gcs.ts` | Logged, never rejects; one request per path, no retry. Skipped for revalidations found on the instance's first read, and never covers build-prerender hits. In keys mode, one request per tag it sent since, build-prerender hits included. |
 | Second purge | `onRevalidateComplete` in `gcs.ts`, `delayed-purges.ts` | On a timer: with request-based CPU it fires at the instance's next request; lost if the process stops first, unless the app calls `flushSharedTagsMapping()` (needs `NEXT_MANUAL_SIG_HANDLE`). |
 
 Pages Router entries carry no tags (Next writes `x-next-cache-tags` only for App Router
@@ -251,6 +260,7 @@ flowchart TB
   t7 -- "clearEdgeCache()" --> nuke
   keysPaths -- "nukeCache() (full purges)" --> one
   t8 -- "background, only paths this process served" --> paths1
+  t8 -- "both / keys mode: background, only tags this process sent" --> keysPaths
 
   keysPaths --> fan["One DELETE per path / key,<br/>5 s timeout each, no retry"]
   paths1 --> fan
