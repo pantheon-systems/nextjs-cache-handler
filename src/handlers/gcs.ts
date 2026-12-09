@@ -475,6 +475,10 @@ export class GcsCacheHandler extends BaseCacheHandler {
    * Run may not grant CPU to background timers between requests.
    */
   protected override async updateTagsMapping(cacheKey: string, tags: string[], isDelete = false): Promise<void> {
+    // Keys mode never reads the map, and its writes are what GCS throttles.
+    if (resolvePurgeMode() === 'keys') {
+      return;
+    }
     if (isDelete) {
       this.tagsBuffer.deleteKey(cacheKey);
     } else if (tags.length > 0) {
@@ -721,6 +725,7 @@ export class GcsCacheHandler extends BaseCacheHandler {
         return queued;
       },
       location: `gs://${this.bucketName}/${this.tagsMapKey}`,
+      inUse: () => resolvePurgeMode() !== 'keys',
     };
   }
 

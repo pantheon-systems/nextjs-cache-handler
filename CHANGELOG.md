@@ -11,11 +11,12 @@
   - With `keys`, `revalidateTag()` and `revalidatePath()` purge each tag as a key alone, without reading the tag-to-keys mapping, and `revalidatePath('/', 'layout')` purges the `_N_T_/layout` key instead of the whole CDN. 
   - When a process reads another process's revalidation, `keys` purges each revalidated tag it sent in a `Surrogate-Key` since then, and no paths; `both` adds those key purges to the path purges. Each process remembers the keys it sent within about 4 MB of memory. 
   - ISR regeneration of an App Router page purges its `_N_T_<path>` key in `keys` mode instead of its path, and both in `both` mode; Pages Router pages are purged by path in every mode. 
-  - `keys` sends no purge when the tag-to-keys mapping is written. `keys` needs `CACHE_SURROGATE_KEYS=on`: without it, the handler uses `both`. Any other value uses `paths`.
+  - `keys` needs `CACHE_SURROGATE_KEYS=on`: without it, the handler uses `both`. Any other value uses `paths`.
 - `CACHE_PURGE_MODE=keys` sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or it has no tags and no `Surrogate-Key` or `Cache-Tag` of its own. 
   - A `Surrogate-Key` or `Cache-Tag` the app sets keeps a response cacheable on any route; `Cache-Tag`'s tags are added to `Surrogate-Key`. Files under `/_next/static/` and optimized images are left as they are.
 - `CACHE_STALE_NO_CDN=on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, except optimized images. Off by default.
 - `dist/utils/surrogate-keys.js` can be preloaded with `NODE_OPTIONS=--import`, so requests that start before Next.js loads the cache handler are tagged too.
+- With `CACHE_PURGE_MODE=keys`, the handler no longer writes the tag-to-keys mapping (`cache/tags/tags.json`), the single object whose writes GCS throttled with 429s on sites running many instances. Caching a page or `fetch()` result no longer queues a write, and a deploy's background clean-up no longer removes earlier builds' route keys from it. An existing mapping is left in place. Switching back to `paths` or `both` uses it again, but it lacks what was cached in keys mode: purge the whole CDN cache then, and see [How the mapping is written to GCS](README.md#how-the-mapping-is-written-to-gcs) for `fetch()` entries.
 - With `CACHE_PURGE_MODE=keys`, a deploy prunes `revalidations.json` by age instead of deleting the fetch entries listed under old revalidations' tags in the tag-to-keys mapping: it removes the revalidations older than `CACHE_REVALIDATIONS_MAX_AGE_DAYS` (default `31`) and older than the previous build. The value must be more than the age at which the cache bucket deletes objects (30 days on Pantheon), so no fetch entry predates a pruned revalidation. See [How long revalidations are kept](README.md#how-long-revalidations-are-kept).
 
 #### Logs
@@ -36,6 +37,7 @@
 *Changed:*
 
 - `[SharedRevalidations] Pruned <n> revalidation(s) older than the previous build` is now `Pruned <n> revalidation(s) older than <ISO time>`.
+- In keys mode, the route cache clean-up's warnings say `tags map left as it is (keys mode)` where they said `tags map pruned`, and `leaving the tags map as it is (keys mode)` where they said `pruning the tags map`.
 
 ## 0.14.1
 

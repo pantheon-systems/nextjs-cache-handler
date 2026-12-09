@@ -108,7 +108,7 @@ interface CacheHandlerConfig {
 | `CACHE_BUCKET` | GCS bucket name for storing cache | Required for GCS handler |
 | `OUTBOUND_PROXY_ENDPOINT` | Edge cache proxy endpoint (Pantheon infrastructure) | Optional (enables edge cache clearing) |
 | `CACHE_DEBUG` | Enable debug logging (`true` or `1`) | Optional |
-| `CACHE_TAGS_FLUSH_INTERVAL_MS` | How often each server process writes the tag-to-keys mapping to GCS (default `5000`, minimum `1000`). See [Tag-Based Invalidation](#tag-based-invalidation). | Optional |
+| `CACHE_TAGS_FLUSH_INTERVAL_MS` | How often each server process writes the tag-to-keys mapping to GCS (default `5000`, minimum `1000`). Not used with `CACHE_PURGE_MODE=keys`, which does not write the mapping. See [Tag-Based Invalidation](#tag-based-invalidation). | Optional |
 | `CACHE_USE_CACHE_MEMORY_MB` | Memory each server process keeps for `'use cache'` entries it has read or written, evicting the least recently used (default `32`, `0` disables; the `memoryMb` option of `createUseCacheHandler` takes precedence). A hit from memory resolves without a GCS round trip, which keeps it in the static part of a cached navigation; tag and revalidate expiry apply as for GCS hits. | Optional |
 | `CACHE_INVALIDATION_DELETE_CONCURRENCY` | Deletes in flight at once when a new build deletes the earlier builds' entries in `route-cache/` (in the background), and when `clearSharedCache()` runs (default `50`, clamped to `1`–`200`). Raising it shortens the background delete; lowering it eases GCS throttling. See [Build Invalidation](#build-invalidation). | Optional |
 | `CACHE_PURGE_CONCURRENCY` | CDN purge requests in flight at once per server process (default `10`, clamped to `1`–`200`). The rest wait their turn. See [Edge Cache Clearing](#edge-cache-clearing). | Optional |
@@ -118,7 +118,7 @@ interface CacheHandlerConfig {
 | `CACHE_PURGE_MODE` | What a revalidation purges at the CDN: `paths` (default), `both` or `keys`, case ignored. `paths` purges the URLs of the affected pages and each tag as a key. `both` does the same and, for a revalidation another process made, also sends the key purges `keys` sends. `keys` purges each revalidated tag as a key alone; see [Edge Cache Clearing](#edge-cache-clearing). `keys` also sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or it has no tags and no `Surrogate-Key` or `Cache-Tag` of its own, so the CDN keeps no copy a key purge can't reach. `keys` needs `CACHE_SURROGATE_KEYS=on`: without it, the handler logs a warning and uses `both`. Any other value logs a warning and uses `paths`. | Optional |
 | `CACHE_REVALIDATIONS_MAX_AGE_DAYS` | With `CACHE_PURGE_MODE=keys`, how many days a revalidation is kept in `revalidations.json` (default `31`): a deploy removes the older ones that are also older than the previous build. It must be more than the age at which the cache bucket deletes objects (30 days on Pantheon); a value of `30` or less logs a warning at startup, and a value that is not a positive number logs a warning and uses `31`. See [How long revalidations are kept](#how-long-revalidations-are-kept). | Optional |
 | `CACHE_STALE_NO_CDN` | `on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, so the CDN never stores a page already known to be stale. Optimized images are left as they are. It raises origin load for stale-while-revalidate pages. Works without `CACHE_SURROGATE_KEYS`. | Optional |
-| `CACHE_BUILD_INVALIDATION` | `off` stops a new build from deleting `route-cache/` (it still records the build, purges the CDN and removes earlier builds' keys from the tags map), for when the delete itself is the problem. Entries from earlier builds are still never served; they only take up storage until a deploy runs without `off`. Any other value, or unset, deletes as usual. | Optional |
+| `CACHE_BUILD_INVALIDATION` | `off` stops a new build from deleting `route-cache/` (it still records the build, purges the CDN and, outside `CACHE_PURGE_MODE=keys`, removes earlier builds' keys from the tags map), for when the delete itself is the problem. Entries from earlier builds are still never served; they only take up storage until a deploy runs without `off`. Any other value, or unset, deletes as usual. | Optional |
 | `CACHE_GCS_API_ENDPOINT` | Base URL of a GCS emulator for the GCS handlers to use instead of GCS, such as `http://localhost:4443` for [fake-gcs-server](https://github.com/fsouza/fake-gcs-server); the integration tests use it. `STORAGE_EMULATOR_HOST` does not work for this: the storage library builds API and upload URLs from it differently, so no value serves both. Requests to it are sent without credentials, so it is ignored, with an error, on Cloud Run (when `K_SERVICE` is set). | Optional (testing only) |
 | `CACHE_TAGS_REFRESH_INTERVAL_MS` | How often each server process reads revalidations made by other processes (default `1000`, minimum `100`). `revalidateTag()` schedules a second CDN purge for one interval plus up to 1 s (the interval again, capped at 1 s) after the first, 2 s by default. The `use cache` handler also reloads tag timestamps at most once per interval, in the background. See [Revalidations across processes](#revalidations-across-processes). | Optional |
 
@@ -301,6 +301,24 @@ await cacheHandler.revalidateTag('posts');
 ```
 
 ### How the mapping is written to GCS
+
+With `CACHE_PURGE_MODE=keys` the mapping is not written at all: revalidations
+purge each tag as a key and never read it, so caching pages, revalidating and
+deploying leave `cache/tags/tags.json` as it is, and its write limit no longer
+applies. An existing mapping is not deleted. Switching back to `paths` or
+`both` uses it again, but it lacks the keys of everything cached while keys
+mode was on, until each is cached again. Until then:
+
+- a revalidation's path purges miss the pages cached in keys mode, so purge the
+  whole CDN cache when switching back (`clearEdgeCache()`);
+- a deploy's prune of `revalidations.json` (see
+  [How long revalidations are kept](#how-long-revalidations-are-kept)) does not
+  delete the `fetch()` entries cached in keys mode. One cached before a
+  revalidation of its tag, and not cached again since, is served again once that
+  revalidation is pruned. `clearSharedCache()` deletes every fetch entry, the
+  mapping and the route cache, and purges the CDN, which covers both.
+
+The rest of this section applies to `paths` and `both`.
 
 GCS allows roughly one write per second per object name, and the mapping is a
 single object (`cache/tags/tags.json`) shared by every server process. The GCS
@@ -489,7 +507,7 @@ When deployed on Pantheon, the cache handlers automatically clear the CDN edge c
 - A new build, when a starting process detects it (clears the whole CDN)
 - Another instance's revalidation, once this process reads it (clears the paths this process served from cache since, or in keys mode the tags it sent as keys since)
 
-With `CACHE_PURGE_MODE=keys` (which needs `CACHE_SURROGATE_KEYS=on`), `revalidateTag()` and `revalidatePath()` purge each revalidated tag as a key, and no paths. Every response the CDN stores then carries its tags, so a tag's key reaches each page it affects, however many there are and whichever process cached them, and the tag-to-keys mapping is not read. `revalidatePath()` purges its `_N_T_<path>` tag, and `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole CDN. A process that reads another's revalidation purges the tags it sent as keys since then (see [Revalidations across processes](#revalidations-across-processes)). ISR regeneration of an App Router page purges its `_N_T_<path>` key, which also covers the page's RSC and prefetch requests; `both` purges the path as well. A Pages Router page is still purged by path, with its data route. Keys mode sends no purge when the tag-to-keys mapping is written: the revalidation's key purges already reach those pages.
+With `CACHE_PURGE_MODE=keys` (which needs `CACHE_SURROGATE_KEYS=on`), `revalidateTag()` and `revalidatePath()` purge each revalidated tag as a key, and no paths. Every response the CDN stores then carries its tags, so a tag's key reaches each page it affects, however many there are and whichever process cached them, and the tag-to-keys mapping is not read. `revalidatePath()` purges its `_N_T_<path>` tag, and `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole CDN. A process that reads another's revalidation purges the tags it sent as keys since then (see [Revalidations across processes](#revalidations-across-processes)). ISR regeneration of an App Router page purges its `_N_T_<path>` key, which also covers the page's RSC and prefetch requests; `both` purges the path as well. A Pages Router page is still purged by path, with its data route. Keys mode does not write the tag-to-keys mapping (see [How the mapping is written to GCS](#how-the-mapping-is-written-to-gcs)).
 
 Edge cache clearing is enabled when the `OUTBOUND_PROXY_ENDPOINT` environment variable is set (automatically configured on Pantheon). `revalidateTag()` and `revalidatePath()` wait for the first purge, and a new build waits for its full purge before the process serves its first request, in both cases for at most 10 s (see below); the other purges run in the background. A failed purge never fails the cache operation.
 
@@ -562,7 +580,7 @@ Another instance of the same build noting a failed CDN purge on the job does not
 On Cloud Run with request-based billing an instance gets almost no CPU between requests, so the
 delete only progresses while requests arrive, and a paused holder loses its lock the same way.
 
-When the delete finishes, the job lists `route-cache/` again and removes from the tags map
+When the delete finishes, outside `CACHE_PURGE_MODE=keys`, the job lists `route-cache/` again and removes from the tags map
 (`cache/tags/tags.json`) the route keys whose entries are not the running build's; fetch keys stay.
 Each key is decided as the listing reaches its entry, the decided keys are saved in
 `route-cache-cleanup-removals.json` next to the job, then removed in one write. The new build is
@@ -572,7 +590,7 @@ now, the keys of pages cached since, by this build or by a newer one that replac
 that stops before the add-back is stored leaves the saved removals, and the next run stores them
 again and adds back again. Then the job deletes the saved removals and itself, and logs a warning:
 `Route cache clean-up for build <id> finished: deleted <n> objects of earlier builds (<listed> listed, <kept> of this build kept, <changed> rewritten during the delete kept), <failed> failed, in <ms>ms over <runs> run(s)`.
-With `CACHE_BUILD_INVALIDATION=off` it logs `… finished: nothing deleted (CACHE_BUILD_INVALIDATION=off), tags map pruned, in <ms>ms over <runs> run(s)` instead.
+With `CACHE_BUILD_INVALIDATION=off` it logs `… finished: nothing deleted (CACHE_BUILD_INVALIDATION=off), tags map pruned, in <ms>ms over <runs> run(s)` instead, or with `tags map left as it is (keys mode)` in place of `tags map pruned` in keys mode.
 The counts cover every run that worked on the job; a run killed without releasing the lock counts
 only up to its last renewal.
 

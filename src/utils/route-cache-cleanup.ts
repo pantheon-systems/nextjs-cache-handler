@@ -102,6 +102,8 @@ export interface CleanupTagsMap {
   restore: (keysByObject: Map<string, string[]>) => Promise<number>;
   /** e.g. `gs://bucket/cache/tags/tags.json`, for logs. */
   location: string;
+  /** False when the map is not written (keys mode): the prune is skipped. */
+  inUse?: () => boolean;
 }
 
 export interface RouteCacheCleanupConfig {
@@ -307,7 +309,7 @@ export class RouteCacheCleanup {
     } else if (job.totals.runs === 1) {
       log.warn(`Route cache clean-up for build ${keep} started`);
     } else {
-      const from = job.deleted || !job.deleteEntries ? 'pruning the tags map' : `after ${job.cursor ?? 'the start'}`;
+      const from = job.deleted || !job.deleteEntries ? this.tagsMapStep(false) : `after ${job.cursor ?? 'the start'}`;
       log.warn(`Route cache clean-up for build ${keep} resumed, ${from} (run ${job.totals.runs})`);
     }
 
@@ -362,8 +364,8 @@ export class RouteCacheCleanup {
           ? `deleted ${t.deleted} objects of earlier builds so far (${t.listed} listed, ${t.kept} of this ` +
             `build kept), up to ${cursor ?? 'the start'}`
           : job.deleteEntries
-            ? `deleted ${t.deleted} objects of earlier builds, pruning the tags map`
-            : 'nothing deleted (CACHE_BUILD_INVALIDATION=off), pruning the tags map';
+            ? `deleted ${t.deleted} objects of earlier builds, ${this.tagsMapStep(false)}`
+            : `nothing deleted (CACHE_BUILD_INVALIDATION=off), ${this.tagsMapStep(false)}`;
       log.warn(`Route cache clean-up for build ${keep}: ${status}, in run ${t.runs}`);
     };
     // Mid-page renewals record the previous page's cursor, so the page's end records its own.
@@ -491,7 +493,7 @@ export class RouteCacheCleanup {
         const done = job.deleteEntries ? 'entries deleted' : 'nothing deleted (CACHE_BUILD_INVALIDATION=off)';
         const retryAt = new Date(job.purgeRetryAt ?? this.now()).toISOString();
         log.warn(
-          `Route cache clean-up for build ${keep}: ${done} and tags map pruned; the CDN purge is still owed ` +
+          `Route cache clean-up for build ${keep}: ${done} and ${this.tagsMapStep(true)}; the CDN purge is still owed ` +
             `(${job.purgeRuns ?? 0} of ${MAX_PURGE_RUNS} background attempts made) and a run from ${retryAt} ` +
             `retries it`
         );
@@ -549,7 +551,7 @@ export class RouteCacheCleanup {
       const next = job.pruned
         ? `${when} finishes it`
         : job.deleted || !job.deleteEntries
-          ? `${when} prunes the tags map`
+          ? `${when} ${this.tagsMapInUse() ? 'prunes the tags map' : 'finishes it'}`
           : released
             ? `${when} resumes it after ${cursor ?? 'the start'}`
             : `${when} resumes it from the last recorded object`;
@@ -578,6 +580,10 @@ export class RouteCacheCleanup {
    */
   private async pruneTagsMap(job: CleanupJob, check: () => Promise<void>): Promise<void> {
     const { tagsMap, jobBucket, removalsKey } = this.config;
+    if (!this.tagsMapInUse()) {
+      this.config.log.debug(`Leaving ${tagsMap.location} as it is: keys mode does not write it`);
+      return;
+    }
     const { keep } = job;
     const fromSaved = (saved: PruneRemovals): Decided => ({
       byObject: new Map(Object.entries(saved.byObject)),
@@ -770,12 +776,24 @@ export class RouteCacheCleanup {
     return { job: reread.value, generation: reread.generation };
   }
 
+  private tagsMapInUse(): boolean {
+    return this.config.tagsMap.inUse?.() ?? true;
+  }
+
+  /** The tags map step, as logs describe it. */
+  private tagsMapStep(done: boolean): string {
+    if (!this.tagsMapInUse()) {
+      return done ? 'tags map left as it is (keys mode)' : 'leaving the tags map as it is (keys mode)';
+    }
+    return done ? 'tags map pruned' : 'pruning the tags map';
+  }
+
   private report(keep: string, deleteEntries: boolean, t: CleanupTotals): void {
     const runs = `in ${t.durationMs}ms over ${t.runs} run${t.runs === 1 ? '' : 's'}`;
     if (!deleteEntries) {
       this.config.log.warn(
         `Route cache clean-up for build ${keep} finished: nothing deleted (CACHE_BUILD_INVALIDATION=off), ` +
-          `tags map pruned, ${runs}`
+          `${this.tagsMapStep(true)}, ${runs}`
       );
       return;
     }
