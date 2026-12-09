@@ -553,6 +553,28 @@ describe('GcsCacheHandler across instances', () => {
 
       expect(purgedPaths()).toEqual([]);
     });
+
+    it('sends no purge in keys mode, where the revalidation purged the tag as a key', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS = 'on';
+      try {
+        await newHandler().set(santiago, page(['stations:santiago']) as any, { tags: [] } as any);
+        await settle();
+        vi.mocked(fetch).mockClear();
+
+        const at = Date.now();
+        bucket.putJson(REVALIDATIONS, { 'stations:santiago': { expired: at, at } });
+        await flushGcsTagsMapping();
+        await settle();
+
+        expect(bucket.json(TAGS_MAP)).toEqual({ 'stations:santiago': [santiago] });
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        delete process.env.CACHE_PURGE_MODE;
+        delete process.env.CACHE_SURROGATE_KEYS;
+        resetPurgeModeWarningsForTests();
+      }
+    });
   });
 
   describe('deploy hand-over: pruning revalidations.json', () => {

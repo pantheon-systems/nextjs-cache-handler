@@ -171,7 +171,9 @@ build prerenders' tags (`needsAffectedKeys`), and builds no paths: each response
 carries its tags as `Surrogate-Key` (section 5), so a tag's key reaches every page it affects,
 whichever instance cached it. `revalidatePath` arrives as `_N_T_<path>` tags and is purged as those keys;
 `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole
-site. The `tags.json` flush purge and the ISR purge still go by path.
+site. The `tags.json` flush purge (`purgeMissedRevalidations`) is not sent: the revalidation purged
+its tags as keys, which reach the page whatever `tags.json` held, and purges them again once every
+instance has applied it. The ISR purge of an App Router entry is its `_N_T_<path>` key (section 4).
 
 When an instance learns of a revalidation made elsewhere (`SharedRevalidations.setOnLearned` →
 `purgeServedAfterRevalidation`), it purges only the paths it served from its cache since that
@@ -249,10 +251,11 @@ flowchart TB
 
   t1 -- "first purge, awaited" --> keysPaths["clearKeys(tags) + clearPaths(paths)<br/>or nukeCache()<br/>(keys mode: clearKeys(tags) alone)"]
   t1 -- "second purge, timer" --> dp[DelayedPurges]
-  t3 -- "background" --> paths1["clearPaths(paths)"]
+  t3 -- "background, not in keys mode" --> paths1["clearPaths(paths)"]
   t3 -- "re-purge, timer" --> dp
   dp --> keysPaths
   t2 -- "background" --> paths1
+  t2 -- "both / keys mode, App Router entry: background, its _N_T_ path tag" --> keysPaths
   t4 -- "awaited before serving; retried by the background clean-up (up to 5 runs, about 1, 2, 4, 8 and 16 min after the failure) if it fails" --> nuke["nukeCache()"]
   t5 -- "awaited before serving" --> nuke
   t6 -- "background" --> nuke
@@ -386,6 +389,13 @@ Path requests per ISR regeneration (`onRouteCacheSet` in `gcs.ts`), one `DELETE`
 
 Without the data route, client-side navigation keeps getting the old props. Without the
 unprefixed URL, the default locale's public URL keeps serving the old page.
+
+In `both` and `keys` modes, an App Router page or route handler is also purged by key: the tag
+Next gives every response for its URL, `_N_T_<path>` spelled as Next spells it (non-ASCII runs
+percent-encoded; `_N_T_/` and `_N_T_/index` for the home page). That covers the page's RSC and
+prefetch variants, which share the tag. The key is sent only if the stored entry carries it; keys
+mode then sends no path. An entry without the tag is purged by path, as in `paths` mode. A Pages
+Router page is purged by path in every mode.
 
 Each path is named the way the CDN keys it: decoded (a cache key for `/what%3F` is purged
 as `/what?`) and with the trailing slash Next serves. `clearEdgeCachePaths()` applies the

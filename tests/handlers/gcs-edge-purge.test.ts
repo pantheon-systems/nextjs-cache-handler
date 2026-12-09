@@ -497,6 +497,86 @@ describe('GcsCacheHandler edge purges on revalidation', () => {
       });
     });
 
+    describe('ISR regeneration', () => {
+      /** Store an App Router entry for `key` carrying `tags` in x-next-cache-tags, as Next writes it. */
+      const storeAppPage = (key: string, tags: string[], kind = 'APP_PAGE') =>
+        newHandler().set(
+          key,
+          { kind, html: '', status: 200, headers: { 'x-next-cache-tags': tags.join(',') } } as any,
+          { tags: [] } as any
+        );
+      const isrTags = ['_N_T_/layout', '_N_T_/isr/layout', '_N_T_/isr/page', '_N_T_/isr', 'posts'];
+
+      it('keys: purges an App Router page by its _N_T_ tag, which covers its RSC variants, and not its path', async () => {
+        keysMode();
+        await storeAppPage('/isr', isrTags);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/isr'], nukes: 0 });
+      });
+
+      it('keys: purges a route handler by its _N_T_ tag', async () => {
+        keysMode();
+        await storeAppPage('/api/feed', ['_N_T_/layout', '_N_T_/api/feed/route', '_N_T_/api/feed'], 'APP_ROUTE');
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/api/feed'], nukes: 0 });
+      });
+
+      it('keys: purges the home page by both tags Next gives it', async () => {
+        keysMode();
+        await storeAppPage('/index', ['_N_T_/layout', '_N_T_/page', '_N_T_/', '_N_T_/index']);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/', '_N_T_/index'], nukes: 0 });
+      });
+
+      it('keys: purges a non-ASCII path by the tag as Next spells it', async () => {
+        keysMode();
+        await storeAppPage('/blog/über', ['_N_T_/layout', '_N_T_/blog/%C3%BCber']);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/blog/%C3%BCber'], nukes: 0 });
+      });
+
+      it('keys: purges the path when the entry does not carry its _N_T_ tag', async () => {
+        keysMode();
+        await storeAppPage('/isr', ['posts']);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: ['/isr'], keys: [], nukes: 0 });
+      });
+
+      it('keys: still purges a Pages Router page by path, with its data route', async () => {
+        keysMode();
+        await newHandler().set(
+          '/pages-isr/london',
+          { kind: 'PAGES', html: '', pageData: {}, status: 200 } as any,
+          { tags: [] } as any
+        );
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: ['/pages-isr/london'], keys: [], nukes: 0 });
+      });
+
+      it('both: purges an App Router page by path and by its _N_T_ tag', async () => {
+        process.env.CACHE_PURGE_MODE = 'both';
+        process.env.CACHE_SURROGATE_KEYS = 'on';
+        await storeAppPage('/isr', isrTags);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: ['/isr'], keys: ['_N_T_/isr'], nukes: 0 });
+      });
+
+      it('paths: purges an App Router page by path only', async () => {
+        process.env.CACHE_PURGE_MODE = 'paths';
+        await storeAppPage('/isr', isrTags);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: ['/isr'], keys: [], nukes: 0 });
+      });
+    });
+
     it('keys without CACHE_SURROGATE_KEYS=on purges as both: paths and keys', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       tagsMapping = { posts: ['/blog/a'] };

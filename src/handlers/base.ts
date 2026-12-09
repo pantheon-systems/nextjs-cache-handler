@@ -654,7 +654,7 @@ export abstract class BaseCacheHandler {
 
       // For route cache updates (ISR), trigger edge cache invalidation
       if (cacheType === 'route') {
-        this.onRouteCacheSet(cacheKey, (incrementalCacheValue as { kind?: string } | null)?.kind);
+        this.onRouteCacheSet(cacheKey, (incrementalCacheValue as { kind?: string } | null)?.kind, tags);
       }
 
       this.log.debug(`Cached ${cacheKey} in ${cacheType} cache`);
@@ -764,10 +764,10 @@ export abstract class BaseCacheHandler {
 
   /**
    * Hook called when a route cache entry is set (ISR page update), with the
-   * entry's kind (APP_PAGE, APP_ROUTE, PAGES). Subclasses can override to
-   * perform edge cache invalidation.
+   * entry's kind (APP_PAGE, APP_ROUTE, PAGES) and its tags. Subclasses can
+   * override to perform edge cache invalidation.
    */
-  protected onRouteCacheSet(_cacheKey: string, _kind?: string): void {
+  protected onRouteCacheSet(_cacheKey: string, _kind?: string, _tags?: readonly string[]): void {
     // Default implementation does nothing
   }
 

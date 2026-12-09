@@ -37,7 +37,7 @@ import {
 import { createLogger, summarizeList } from '../utils/logger.js';
 import { getEnvironmentPrefix } from '../utils/environment-prefix.js';
 import { cacheKeyToPurgePath, implicitTagsToPurgePaths } from '../utils/route-paths.js';
-import { lastSentWithKey } from '../utils/surrogate-keys.js';
+import { lastSentWithKey, pagesRouterTags } from '../utils/surrogate-keys.js';
 import {
   flushSharedRevalidations,
   getSharedRevalidations,
@@ -187,7 +187,9 @@ function recordServed(routePath: string): void {
 /**
  * Purge keys this process just made visible in the tags map whose tags were
  * revalidated after they were added. A revalidateTag on another instance read
- * the map before they landed, so it could not purge them.
+ * the map before they landed, so it could not purge them. Not in keys mode:
+ * that revalidation purged its tags as keys, which reach the pages whatever
+ * the map holds, and purges them again once every instance has applied it.
  */
 async function purgeMissedRevalidations(
   added: FlushedKey[],
@@ -195,7 +197,7 @@ async function purgeMissedRevalidations(
   clearer: EdgeCacheClear | null,
   site: SiteUrlConfig
 ): Promise<void> {
-  if (!clearer) {
+  if (!clearer || resolvePurgeMode() === 'keys') {
     return;
   }
   await revalidations.refresh(true);
@@ -916,8 +918,12 @@ export class GcsCacheHandler extends BaseCacheHandler {
   /**
    * Called when a route cache entry is set (ISR page update).
    * Clears the edge cache for this specific route so users get the fresh version.
+   * In keys and both modes, an App Router entry is purged by the `_N_T_<path>` tag
+   * Next gives every response for its URL, which covers its RSC and prefetch
+   * variants too. Keys mode then sends no path, unless the entry does not carry
+   * that tag. A Pages Router entry is purged by path in every mode.
    */
-  protected override onRouteCacheSet(cacheKey: string, kind?: string): void {
+  protected override onRouteCacheSet(cacheKey: string, kind?: string, tags: readonly string[] = []): void {
     if (!this.edgeCacheClearer) {
       return;
     }
@@ -926,6 +932,20 @@ export class GcsCacheHandler extends BaseCacheHandler {
     if (!routePath) {
       this.log.debug(`Not purging ${cacheKey}: it matches no URL`);
       return;
+    }
+    const mode = resolvePurgeMode();
+    if (mode !== 'paths' && (kind === 'APP_PAGE' || kind === 'APP_ROUTE')) {
+      // Spelled as Next spells a page's own implicit tag; purged only if the entry carries it.
+      const keys = pagesRouterTags(routePath).filter((tag) => tags.includes(tag));
+      if (keys.length > 0) {
+        this.log.debug(`Purging edge keys for ISR update of ${cacheKey}: ${keys.join(', ')}`);
+        this.edgeCacheClearer.clearKeysInBackground(keys, `ISR route update: ${keys.join(', ')}`);
+        if (mode === 'keys') {
+          return;
+        }
+      } else {
+        this.log.debug(`${cacheKey} does not carry its _N_T_ tag; purging its path`);
+      }
     }
     const paths = [toPublicPath(routePath, this.site)];
     if (kind === 'PAGES') {
