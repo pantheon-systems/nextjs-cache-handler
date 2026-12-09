@@ -16,6 +16,7 @@
   - A `Surrogate-Key` or `Cache-Tag` the app sets keeps a response cacheable on any route; `Cache-Tag`'s tags are added to `Surrogate-Key`. Files under `/_next/static/` and optimized images are left as they are.
 - `CACHE_STALE_NO_CDN=on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, except optimized images. Off by default.
 - `dist/utils/surrogate-keys.js` can be preloaded with `NODE_OPTIONS=--import`, so requests that start before Next.js loads the cache handler are tagged too.
+- With `CACHE_PURGE_MODE=keys`, a deploy prunes `revalidations.json` by age instead of deleting the fetch entries listed under old revalidations' tags in the tag-to-keys mapping: it removes the revalidations older than `CACHE_REVALIDATIONS_MAX_AGE_DAYS` (default `31`) and older than the previous build. The value must be more than the age at which the cache bucket deletes objects (30 days on Pantheon), so no fetch entry predates a pruned revalidation. See [How long revalidations are kept](README.md#how-long-revalidations-are-kept).
 
 #### Logs
 
@@ -25,11 +26,16 @@
 - `[PurgeMode] CACHE_PURGE_MODE="<value>" is not one of paths, both, keys; using paths`, once per value per server process.
 - `[PurgeMode] CACHE_PURGE_MODE=keys needs CACHE_SURROGATE_KEYS=on, or no cached response carries its tags for a key purge to match; using both`, once per server process.
 - `Could not set Surrogate-Key:`, `Could not mark the response no-store:`, `Could not check a response before its headers:`, `Could not check the responses in flight:`, `Could not record response tags:` and `Could not record the tags of <key>:`
+- `[SharedRevalidations] CACHE_REVALIDATIONS_MAX_AGE_DAYS="<value>" is not a positive number of days; using 31` and `[SharedRevalidations] CACHE_REVALIDATIONS_MAX_AGE_DAYS=<days> is not more than the cache bucket's 30-day lifecycle: …`, once per value per server process, when the first cache handler is constructed.
 
 *Added:*
 
 - One JSON line every 60 s per server process, `nextjs-cache-handler surrogate-key metrics`, with `responsesWithKeys`, `keysPerResponse`, `truncations`, `noStoreOverrides` and `staleKeptOutOfCdn`. Not logged when all are zero.
 - `<path>: Surrogate-Key with <n> keys` and `<path>: stale response kept out of the CDN` (debug).
+
+*Changed:*
+
+- `[SharedRevalidations] Pruned <n> revalidation(s) older than the previous build` is now `Pruned <n> revalidation(s) older than <ISO time>`.
 
 ## 0.14.1
 

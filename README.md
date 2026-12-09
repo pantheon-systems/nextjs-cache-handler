@@ -116,6 +116,7 @@ interface CacheHandlerConfig {
 | `CACHE_SURROGATE_KEYS` | `on` puts each CDN-cacheable response's Next.js cache tags in a `Surrogate-Key` header, so the key purges `revalidateTag()` sends match the page at the CDN. Any other value, or unset, is off. See [Cache tags as Surrogate-Key](#cache-tags-as-surrogate-key). | Optional |
 | `CACHE_SURROGATE_KEYS_MAX` | Most keys in one `Surrogate-Key` header (default `380`, minimum `1`, maximum `385`). Tags are sorted and the rest are left out. The header is also limited to 8,000 bytes. | Optional |
 | `CACHE_PURGE_MODE` | What a revalidation purges at the CDN: `paths` (default), `both` or `keys`, case ignored. `paths` purges the URLs of the affected pages and each tag as a key. `both` does the same and, for a revalidation another process made, also sends the key purges `keys` sends. `keys` purges each revalidated tag as a key alone; see [Edge Cache Clearing](#edge-cache-clearing). `keys` also sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or it has no tags and no `Surrogate-Key` or `Cache-Tag` of its own, so the CDN keeps no copy a key purge can't reach. `keys` needs `CACHE_SURROGATE_KEYS=on`: without it, the handler logs a warning and uses `both`. Any other value logs a warning and uses `paths`. | Optional |
+| `CACHE_REVALIDATIONS_MAX_AGE_DAYS` | With `CACHE_PURGE_MODE=keys`, how many days a revalidation is kept in `revalidations.json` (default `31`): a deploy removes the older ones that are also older than the previous build. It must be more than the age at which the cache bucket deletes objects (30 days on Pantheon); a value of `30` or less logs a warning at startup, and a value that is not a positive number logs a warning and uses `31`. See [How long revalidations are kept](#how-long-revalidations-are-kept). | Optional |
 | `CACHE_STALE_NO_CDN` | `on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, so the CDN never stores a page already known to be stale. Optimized images are left as they are. It raises origin load for stale-while-revalidate pages. Works without `CACHE_SURROGATE_KEYS`. | Optional |
 | `CACHE_BUILD_INVALIDATION` | `off` stops a new build from deleting `route-cache/` (it still records the build, purges the CDN and removes earlier builds' keys from the tags map), for when the delete itself is the problem. Entries from earlier builds are still never served; they only take up storage until a deploy runs without `off`. Any other value, or unset, deletes as usual. | Optional |
 | `CACHE_GCS_API_ENDPOINT` | Base URL of a GCS emulator for the GCS handlers to use instead of GCS, such as `http://localhost:4443` for [fake-gcs-server](https://github.com/fsouza/fake-gcs-server); the integration tests use it. `STORAGE_EMULATOR_HOST` does not work for this: the storage library builds API and upload URLs from it differently, so no value serves both. Requests to it are sent without credentials, so it is ignored, with an error, on Cloud Run (when `K_SERVICE` is set). | Optional (testing only) |
@@ -414,6 +415,18 @@ margin), so the first deploy after upgrading does not prune anything; pruning st
 the one after. A fetch entry missing from the tags mapping (one whose mapping
 update was lost) is not deleted and is served again once its revalidation is
 pruned.
+
+With `CACHE_PURGE_MODE=keys`, a deploy prunes by age instead, and deletes no
+fetch entries: it removes the revalidations older than
+`CACHE_REVALIDATIONS_MAX_AGE_DAYS` (default `31`) and older than the previous
+build. Pantheon's cache buckets delete each object 30 days after it was
+written, so every fetch entry still stored was written less than 30 days ago,
+after any revalidation old enough to be removed. This relies on
+`CACHE_REVALIDATIONS_MAX_AGE_DAYS` being more than the bucket's lifecycle age:
+with `30` or less, an entry written shortly before a revalidation can outlive
+it and be served again, and the handler logs a warning at startup. The object
+therefore holds about a month of revalidations, more on a site that
+revalidates many distinct tags.
 
 ### Batching revalidations
 

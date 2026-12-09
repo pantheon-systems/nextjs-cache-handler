@@ -680,6 +680,85 @@ describe('GcsCacheHandler across instances', () => {
     });
   });
 
+  describe('deploy hand-over: pruning revalidations.json in keys mode', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const oldFetch = 'fetch-cache/a1b2c3.json';
+    let warn: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS = 'on';
+      warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      resetBuildInvalidationCheck();
+      const now = Date.now();
+      bucket.putJson('build-meta.json', { buildId: 'previous-build', timestamp: now - DAY, builtAt: now - DAY });
+      bucket.putJson(REVALIDATIONS, {
+        old: { expired: now - 32 * DAY, at: now - 32 * DAY },
+        recent: { expired: now - 29 * DAY, at: now - 29 * DAY },
+      });
+      bucket.putJson(TAGS_MAP, { old: ['a1b2c3'] });
+      bucket.putJson(oldFetch, { value: { kind: 'FETCH' }, lastModified: 1, tags: ['old'] });
+    });
+
+    afterEach(() => {
+      delete process.env.CACHE_PURGE_MODE;
+      delete process.env.CACHE_SURROGATE_KEYS;
+      delete process.env.CACHE_REVALIDATIONS_MAX_AGE_DAYS;
+      resetPurgeModeWarningsForTests();
+      resetBuildInvalidationCheck();
+      warn.mockRestore();
+    });
+
+    async function deploy() {
+      await newHandler().get('/route-cache/APP_PAGE/h/$/tags', { kind: 'APP_PAGE' } as any);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    it('drops revalidations older than 31 days and deletes no fetch entries', async () => {
+      await deploy();
+
+      expect(Object.keys(bucket.json(REVALIDATIONS) as object)).toEqual(['recent']);
+      // The bucket's lifecycle deleted every fetch entry older than that.
+      expect(bucket.objects.has(oldFetch)).toBe(true);
+      expect(bucket.json(TAGS_MAP)).toEqual({ old: ['a1b2c3'] });
+    });
+
+    it('keeps revalidations younger than CACHE_REVALIDATIONS_MAX_AGE_DAYS', async () => {
+      process.env.CACHE_REVALIDATIONS_MAX_AGE_DAYS = '40';
+
+      await deploy();
+
+      expect(Object.keys(bucket.json(REVALIDATIONS) as object).sort()).toEqual(['old', 'recent']);
+    });
+
+    it('keeps revalidations made since the previous build, however old', async () => {
+      const builtAt = Date.now() - 33 * DAY;
+      bucket.putJson('build-meta.json', { buildId: 'previous-build', timestamp: builtAt, builtAt });
+
+      await deploy();
+
+      expect(Object.keys(bucket.json(REVALIDATIONS) as object).sort()).toEqual(['old', 'recent']);
+    });
+
+    it('prunes by age when the previous build recorded no build time', async () => {
+      bucket.putJson('build-meta.json', { buildId: 'previous-build', timestamp: Date.now() - DAY });
+
+      await deploy();
+
+      expect(Object.keys(bucket.json(REVALIDATIONS) as object)).toEqual(['recent']);
+    });
+
+    it('warns at startup when CACHE_REVALIDATIONS_MAX_AGE_DAYS is 30 or less', () => {
+      process.env.CACHE_REVALIDATIONS_MAX_AGE_DAYS = '30';
+
+      newHandler();
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("CACHE_REVALIDATIONS_MAX_AGE_DAYS=30 is not more than the cache bucket's 30-day")
+      );
+    });
+  });
+
   describe('deploy hand-over: deleting the route cache in the background', () => {
     const shared = '/route-cache/APP_PAGE/shared';
     const old = '/route-cache/APP_PAGE/old';

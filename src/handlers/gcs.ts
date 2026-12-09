@@ -42,6 +42,7 @@ import {
   flushSharedRevalidations,
   getSharedRevalidations,
   resetSharedRevalidationsForTests,
+  resolveRevalidationsMaxAgeDays,
   type SharedRevalidations,
   type SharedRevalidationMap,
 } from '../utils/shared-revalidations.js';
@@ -122,6 +123,8 @@ const applyDelayMs = (revalidations: SharedRevalidations) =>
 
 // Deletes in flight at once during the deploy hand-over (onNewGeneration).
 const FETCH_DELETE_BATCH_SIZE = 50;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Re-purges once every instance has applied a revalidation, per process.
 const delayedPurges = new DelayedPurges();
@@ -384,6 +387,10 @@ export class GcsCacheHandler extends BaseCacheHandler {
     }
 
     this.cleanup = this.getSharedCleanup();
+
+    if (!isBuildPhase()) {
+      resolveRevalidationsMaxAgeDays(); // warns at startup about a bad value
+    }
 
     // Initialize asynchronously (constructors can't be async) -- stored via
     // setInitPromise() so get()/set() can await it before touching the store.
@@ -728,12 +735,27 @@ export class GcsCacheHandler extends BaseCacheHandler {
    * prune() keeps each revalidation until its entries are gone.
    */
   protected override async onNewGeneration(previous: BuildMeta): Promise<void> {
+    if (resolvePurgeMode() === 'keys') {
+      this.pruneRevalidationsByAge(previous);
+      return;
+    }
     if (previous.builtAt === undefined) {
       this.log.debug('The previous build recorded no build time; revalidations are pruned at the next deploy');
       return;
     }
     this.revalidations
       .prune(previous.builtAt, (tags) => this.deleteFetchEntriesForTags(tags))
+      .catch((error) => this.log.warn('Pruning revalidations failed; it is retried at the next deploy:', error));
+  }
+
+  /**
+   * Keys mode: prune revalidations older than the max age and the previous
+   * build. The bucket deletes entries sooner, so no fetch entry predates them.
+   */
+  private pruneRevalidationsByAge(previous: BuildMeta): void {
+    const maxAgeCutoff = Date.now() - resolveRevalidationsMaxAgeDays() * DAY_MS;
+    this.revalidations
+      .prune(Math.min(maxAgeCutoff, previous.builtAt ?? Infinity))
       .catch((error) => this.log.warn('Pruning revalidations failed; it is retried at the next deploy:', error));
   }
 
