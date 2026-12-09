@@ -453,8 +453,10 @@ most 2,048 characters, is remembered: requests for paths that do not exist, and 
 push real pages out. A path's entry is updated at each `writeHead` and when the response finishes, so
 tags recorded after the headers were sent serve the next request.
 
-**Keys mode (`CACHE_PURGE_MODE=keys`).** For sites that rely on key purges alone (SITE-6376). It does
-not change which purges are sent. A response with a positive `s-maxage` is sent as
+**Keys mode (`CACHE_PURGE_MODE=keys`).** For sites that rely on key purges alone. It does
+not change which purges are sent. `resolvePurgeMode()` reads the setting: `paths` (the default) and `both`
+send the same purges, and `keys` without `CACHE_SURROGATE_KEYS=on` becomes `both`, with a warning, because
+no response would carry its tags for a key purge to match. A response with a positive `s-maxage` is sent as
 `private, no-store` when its keys would not cover it:
 
 | Reason | Where |

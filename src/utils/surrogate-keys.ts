@@ -18,6 +18,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import diagnosticsChannel from 'node:diagnostics_channel';
 import { ServerResponse } from 'node:http';
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
+import { resolvePurgeMode } from '../edge/purge-mode.js';
 import { createLogger } from './logger.js';
 
 const log = createLogger('SurrogateKeys');
@@ -135,9 +136,9 @@ export function resolveSurrogateKeysMax(raw: string | undefined = process.env.CA
     : DEFAULT_SURROGATE_KEYS_MAX;
 }
 
-/** Purging by key alone (SITE-6376): a cacheable response the keys can't reach must not be stored. */
+/** Purging by key alone: a cacheable response the keys can't reach must not be stored. */
 function isKeysOnlyPurge(): boolean {
-  return process.env.CACHE_PURGE_MODE === 'keys';
+  return resolvePurgeMode() === 'keys';
 }
 
 /** Counts since the last summary line. */
