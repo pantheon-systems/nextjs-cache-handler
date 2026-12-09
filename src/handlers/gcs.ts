@@ -189,10 +189,8 @@ function recordServed(routePath: string): void {
 
 /**
  * Purge keys this process just made visible in the tags map whose tags were
- * revalidated after they were added. A revalidateTag on another instance read
- * the map before they landed, so it could not purge them. Not in keys mode:
- * that revalidation purged its tags as keys, which reach the pages whatever
- * the map holds, and purges them again once every instance has applied it.
+ * revalidated after they were added: a revalidateTag elsewhere read the map
+ * before they landed. Keys mode writes no map, so it never gets here.
  */
 async function purgeMissedRevalidations(
   added: FlushedKey[],
@@ -200,7 +198,7 @@ async function purgeMissedRevalidations(
   clearer: EdgeCacheClear | null,
   site: SiteUrlConfig
 ): Promise<void> {
-  if (!clearer || resolvePurgeMode() === 'keys') {
+  if (!clearer) {
     return;
   }
   await revalidations.refresh(true);
