@@ -16,6 +16,7 @@ import {
   createEdgeCacheClearer,
   settledWithin,
 } from '../edge/edge-cache-clear.js';
+import { resolvePurgeMode } from '../edge/purge-mode.js';
 import { resetPurgeQueuesForTests } from '../edge/purge-queue.js';
 import { getStaticRoutes } from '../utils/static-routes.js';
 import {
@@ -770,6 +771,11 @@ export class GcsCacheHandler extends BaseCacheHandler {
     await this.revalidations.refreshWithin(REFRESH_WAIT_MS);
   }
 
+  /** Keys mode purges the revalidated tags alone, so the tags map is not read for them. */
+  protected override needsAffectedKeys(): boolean {
+    return resolvePurgeMode() !== 'keys';
+  }
+
   protected override async onRevalidateComplete(
     tags: string[],
     affectedKeys: string[],
@@ -791,12 +797,12 @@ export class GcsCacheHandler extends BaseCacheHandler {
     // backstop: each other instance also purges when it learns of the
     // revalidation (setOnLearned), inside a request.
     const clearer = this.edgeCacheClearer;
-    await this.purgeTags(tags, affectedKeys, 'now');
-    const again = this.purgeTarget(tags, affectedKeys);
+    const target = this.revalidationPurge(tags, affectedKeys);
+    await this.purgeNow(target, 'now');
     const schedule = (phase: string) =>
       delayedPurges.schedule(
         clearer,
-        again,
+        target,
         Date.now() + applyDelayMs(this.revalidations),
         `tag revalidation (${phase}): ${tags.join(', ')}`
       );
@@ -853,30 +859,42 @@ export class GcsCacheHandler extends BaseCacheHandler {
     return { keys: tags, paths, purgeAll: implicit.purgeAll };
   }
 
-  /** Purge the CDN for revalidated tags now. */
-  private async purgeTags(tags: string[], affectedKeys: string[], phase: string): Promise<void> {
+  /**
+   * What the first and second purge of a revalidation send. In keys mode, the tags as keys alone:
+   * every response the CDN stores carries its tags as Surrogate-Key, so a tag's key reaches every
+   * page it affects, whichever process cached it. That includes revalidatePath('/', 'layout'),
+   * whose `_N_T_/layout` tag every page carries, so it does not purge the whole site.
+   */
+  private revalidationPurge(tags: string[], affectedKeys: string[]): Required<DelayedPurge> {
+    return resolvePurgeMode() === 'keys'
+      ? { keys: tags, paths: [], purgeAll: false }
+      : this.purgeTarget(tags, affectedKeys);
+  }
+
+  /** Send a revalidation's purge now. */
+  private async purgeNow(target: Required<DelayedPurge>, phase: string): Promise<void> {
     if (!this.edgeCacheClearer) {
       return;
     }
 
     const clearer = this.edgeCacheClearer;
-    const { paths, purgeAll } = this.purgeTarget(tags, affectedKeys);
+    const { keys, paths, purgeAll } = target;
 
-    // Keys are sent even when no keys were found: they only match once responses
-    // carry the tags as Surrogate-Key, which the tenant router turns into purge keys.
-    const context = `tag revalidation (${phase}): ${tags.join(', ')}`;
+    // Keys are sent even when no cache keys were found: they match the pages whose
+    // responses carry the tags as Surrogate-Key (CACHE_SURROGATE_KEYS=on).
+    const context = `tag revalidation (${phase}): ${keys.join(', ')}`;
     // The caller may be a request waiting on this (the first purge of a revalidation), so the
     // wait is limited. A purge that takes longer still goes out.
     const waitMs = clearer.revalidationWaitMs;
     if (purgeAll) {
       this.log.debug(`Purging the whole site for ${context}`);
-      await settledWithin(Promise.all([clearer.clearKeys(tags), clearer.nukeCache()]), waitMs);
+      await settledWithin(Promise.all([clearer.clearKeys(keys), clearer.nukeCache()]), waitMs);
       return;
     }
     if (paths.length > 0) {
       this.log.debug(`Purging edge paths for ${context}: ${summarizeList(paths)}`);
     }
-    await settledWithin(Promise.all([clearer.clearKeys(tags), clearer.clearPaths(paths)]), waitMs);
+    await settledWithin(Promise.all([clearer.clearKeys(keys), clearer.clearPaths(paths)]), waitMs);
   }
 
   /**

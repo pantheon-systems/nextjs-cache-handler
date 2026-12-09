@@ -705,6 +705,11 @@ export abstract class BaseCacheHandler {
     // Published before the tags map is read: an instance flushing a key after
     // that read then sees the revalidation and purges the key itself.
     const published = await this.publishRevalidations(revalidations);
+    if (!this.needsAffectedKeys()) {
+      this.log.info(`Revalidated tags ${tagArray.join(', ')}`);
+      await this.onRevalidateComplete(tagArray, [], published);
+      return;
+    }
     const affectedKeys = await this.findAffectedKeys(tagArray);
 
     this.log.info(`Revalidated tags ${tagArray.join(', ')}; ${new Set(affectedKeys).size} cache keys affected`);
@@ -739,6 +744,14 @@ export abstract class BaseCacheHandler {
       affectedKeys.push(...cacheKeysForTag);
     }
     return affectedKeys;
+  }
+
+  /**
+   * Whether onRevalidateComplete needs the cache keys of the revalidated tags. When it does not,
+   * revalidateTag skips reading the tags map and passes no keys. Default: it does.
+   */
+  protected needsAffectedKeys(): boolean {
+    return true;
   }
 
   /**

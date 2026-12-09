@@ -164,6 +164,15 @@ sequenceDiagram
   P->>CDN: purge
 ```
 
+**Keys mode (`CACHE_PURGE_MODE=keys`).** The first and second purge are the key `DELETE`s alone,
+one per tag (`revalidationPurge` in `gcs.ts`). `revalidateTag` does not read `tags.json` or the
+build prerenders' tags (`needsAffectedKeys`), and builds no paths: each response the CDN stores
+carries its tags as `Surrogate-Key` (section 5), so a tag's key reaches every page it affects,
+whichever instance cached it. `revalidatePath` arrives as `_N_T_<path>` tags and is purged as those keys;
+`revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole
+site. The purge by an instance that learned of a revalidation, the `tags.json` flush purge and the
+ISR purge still go by path.
+
 When an instance learns of a revalidation made elsewhere (`SharedRevalidations.setOnLearned` →
 `purgeServedAfterRevalidation`), it purges only the paths it served from its cache since that
 revalidation, allowing 1 s of clock skew. An instance that served none of them does not send a purge, and a
@@ -185,8 +194,8 @@ What each step depends on:
 | Step | Code | If it fails or is late |
 |---|---|---|
 | Store revalidation | `shared-revalidations.ts`, `revalidateTag` in `base.ts` | Retried on later reads and at `flushSharedTagsMapping()`; the second purge waits for the store (`whenStored` in `onRevalidateComplete`, `gcs.ts`). Other instances keep serving the old page until the store succeeds. |
-| Read tags map | `readTagsMapping` in `gcs.ts` | Logged; the tags, the implicit `_N_T_` paths, this process's own keys and build prerenders are still purged, but keys only other instances flushed are missed. |
-| First purge | `purgeTags` in `gcs.ts`, `clearPaths` and `clearKeys` in `edge-cache-clear.ts` | One request per path up to `CACHE_PURGE_MAX_PATHS`, one full purge above it; no retry. Started inside the request, so it has CPU; the request waits for it at most 10 s, and what is still queued then is sent when the instance next has CPU. |
+| Read tags map | `readTagsMapping` in `gcs.ts` | Logged; the tags, the implicit `_N_T_` paths, this process's own keys and build prerenders are still purged, but keys only other instances flushed are missed. Not read in keys mode. |
+| First purge | `purgeNow` in `gcs.ts`, `clearPaths` and `clearKeys` in `edge-cache-clear.ts` | One request per path up to `CACHE_PURGE_MAX_PATHS`, one full purge above it; in keys mode, one request per tag and no paths; no retry. Started inside the request, so it has CPU; the request waits for it at most 10 s, and what is still queued then is sent when the instance next has CPU. |
 | Purge by an instance that learned of it | `shared-revalidations.ts` (`notifyLearned`), `purgeServedAfterRevalidation` in `gcs.ts` | Logged, never rejects; one request per path, no retry. Skipped for revalidations found on the instance's first read, and never covers build-prerender hits. |
 | Second purge | `onRevalidateComplete` in `gcs.ts`, `delayed-purges.ts` | On a timer: with request-based CPU it fires at the instance's next request; lost if the process stops first, unless the app calls `flushSharedTagsMapping()` (needs `NEXT_MANUAL_SIG_HANDLE`). |
 
@@ -229,7 +238,7 @@ flowchart TB
     t7["Public API: clearEdgeCachePaths(),<br/>clearEdgeCache(), index.ts"]
   end
 
-  t1 -- "first purge, awaited" --> keysPaths["clearKeys(tags) + clearPaths(paths)<br/>or nukeCache()"]
+  t1 -- "first purge, awaited" --> keysPaths["clearKeys(tags) + clearPaths(paths)<br/>or nukeCache()<br/>(keys mode: clearKeys(tags) alone)"]
   t1 -- "second purge, timer" --> dp[DelayedPurges]
   t3 -- "background" --> paths1["clearPaths(paths)"]
   t3 -- "re-purge, timer" --> dp
@@ -333,7 +342,7 @@ timeout and was the longest wait before there was a queue. The purge stays queue
 
 | Caller | Waits |
 |---|---|
-| First purge of a revalidation (`purgeTags`) | 10 s. Not at all when a pause has at least 10 s left (`EdgeCacheClear.revalidationWaitMs`): nothing would be sent before it stopped waiting, and a CMS that retries on timeout would add to the load. Through a shorter pause it waits, so the purge goes out while the request is being served and the instance has CPU |
+| First purge of a revalidation (`purgeNow`) | 10 s. Not at all when a pause has at least 10 s left (`EdgeCacheClear.revalidationWaitMs`): nothing would be sent before it stopped waiting, and a CMS that retries on timeout would add to the load. Through a shorter pause it waits, so the purge goes out while the request is being served and the instance has CPU |
 | Full purge of a new build, before serving (both handlers) | 10 s, and only for the answer to the first request (`nukeCacheWithFirstAnswer()`), as before the queue. A refused purge is sent again in the background |
 | Background clean-up's full purge | 10 s. It holds a lock while it waits |
 | Shutdown flush of second purges | Until the deadline `flushSharedTagsMapping()` was given; warns if they are not all answered by then |

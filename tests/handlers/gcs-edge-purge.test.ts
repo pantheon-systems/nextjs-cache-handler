@@ -27,6 +27,7 @@ vi.mock('@google-cloud/storage', () => ({
 import { GcsCacheHandler, resetGcsSharedState, flushGcsTagsMapping } from '../../src/handlers/gcs.js';
 import { PurgeQueue, purgeQueueFor } from '../../src/edge/purge-queue.js';
 import { PURGE_WAIT_MS } from '../../src/edge/edge-cache-clear.js';
+import { resetPurgeModeWarningsForTests } from '../../src/edge/purge-mode.js';
 import { resetBuildPrerenderTagsForTests } from '../../src/utils/build-prerender-tags.js';
 import { writeBuildOutput } from '../helpers/build-output.js';
 
@@ -426,5 +427,98 @@ describe('GcsCacheHandler edge purges on revalidation', () => {
 
       enqueue.mockRestore();
     });
+  });
+
+  describe('CACHE_PURGE_MODE', () => {
+    let warn: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warn.mockRestore();
+      delete process.env.CACHE_PURGE_MODE;
+      delete process.env.CACHE_SURROGATE_KEYS;
+      resetPurgeModeWarningsForTests();
+    });
+
+    const keysMode = () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS = 'on';
+    };
+
+    describe('keys', () => {
+      beforeEach(keysMode);
+
+      it('3 tags on 5,000 pages send only their keys, in the first purge and the second', async () => {
+        const pages = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `/page-${from + i}`);
+        tagsMapping = { a: pages(0, 2000), b: pages(2000, 4000), c: pages(3000, 5000) };
+        const handler = newHandler();
+        const findAffectedKeys = vi.spyOn(handler as any, 'findAffectedKeys');
+
+        await handler.revalidateTag(['a', 'b', 'c']);
+
+        expect(findAffectedKeys).not.toHaveBeenCalled();
+        expect(sentPurges()).toEqual({ paths: [], keys: ['a', 'b', 'c'], nukes: 0 });
+        // The purge API takes one key per request.
+        expect(fetch).toHaveBeenCalledTimes(3);
+
+        await flushGcsTagsMapping({ timeoutMs: 5000 });
+        expect(sentPurges()).toEqual({ paths: [], keys: ['a', 'b', 'c'], nukes: 0 });
+        expect(fetch).toHaveBeenCalledTimes(6);
+      });
+
+      it("revalidatePath('/', 'layout') purges the _N_T_/layout key, not the whole site", async () => {
+        await newHandler().revalidateTag('_N_T_/layout');
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/layout'], nukes: 0 });
+
+        await flushGcsTagsMapping({ timeoutMs: 5000 });
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/layout'], nukes: 0 });
+        expect(fetch).toHaveBeenCalledTimes(2);
+      });
+
+      it("revalidatePath purges the path's _N_T_ key, not the path", async () => {
+        tagsMapping = { '_N_T_/blog/post-1': ['/blog/post-1'] };
+
+        await newHandler().revalidateTag('_N_T_/blog/post-1');
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/blog/post-1'], nukes: 0 });
+      });
+
+      it('does not read build prerender tags either', async () => {
+        writeBuildOutput(serverDistDir, {
+          '/tags': { key: 'tags', tags: ['_N_T_/layout', '_N_T_/tags/page', '_N_T_/tags', 'stations'] },
+        });
+
+        await newHandler().revalidateTag('stations');
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['stations'], nukes: 0 });
+      });
+    });
+
+    it('keys without CACHE_SURROGATE_KEYS=on purges as both: paths and keys', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      tagsMapping = { posts: ['/blog/a'] };
+
+      await newHandler().revalidateTag('posts');
+
+      expect(sentPurges()).toEqual({ paths: ['/blog/a'], keys: ['posts'], nukes: 0 });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('CACHE_PURGE_MODE=keys needs CACHE_SURROGATE_KEYS=on'));
+    });
+
+    it.each(['paths', 'both'])(
+      '%s purges pages by path, the whole site for _N_T_/layout, and the tags as keys',
+      async (mode) => {
+        process.env.CACHE_PURGE_MODE = mode;
+        process.env.CACHE_SURROGATE_KEYS = 'on';
+        tagsMapping = { posts: ['/blog/a'] };
+
+        await newHandler().revalidateTag('posts');
+        await newHandler().revalidateTag('_N_T_/layout');
+
+        expect(sentPurges()).toEqual({ paths: ['/blog/a'], keys: ['_N_T_/layout', 'posts'], nukes: 1 });
+      }
+    );
   });
 });
