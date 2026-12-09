@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { revalidateTag } from 'next/cache';
+import { revalidatePath, revalidateTag } from 'next/cache';
 
 export async function POST(request: NextRequest) {
   try {
@@ -34,30 +34,39 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// Also support GET method for easier testing
+// Also support GET method for easier testing:
+// ?tag=<tag> runs revalidateTag(tag, 'max'); ?path=<path>[&type=layout|page] runs revalidatePath.
 export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const tag = url.searchParams.get('tag');
+  const path = url.searchParams.get('path');
+  const type = url.searchParams.get('type');
 
-  if (!tag) {
+  if (!tag && !path) {
     return NextResponse.json(
       {
-        error: 'Cache tag is required. Use ?tag=your-tag-name',
+        error: 'A cache tag or path is required. Use ?tag=your-tag-name or ?path=/a/page[&type=layout]',
         available_tags: ['api-posts', 'external-data']
       },
       { status: 400 }
     );
   }
 
-  console.log(`[API] /api/revalidate - Revalidating cache tag: ${tag}`);
+  console.log(`[API] /api/revalidate - Revalidating ${tag ? `cache tag: ${tag}` : `path: ${path}`}`);
 
   try {
-    revalidateTag(tag, 'max');
+    if (tag) {
+      revalidateTag(tag, 'max');
+    }
+    if (path) {
+      revalidatePath(path, type === 'layout' || type === 'page' ? type : undefined);
+    }
 
     return NextResponse.json({
-      message: `Cache tag '${tag}' has been revalidated`,
+      message: tag ? `Cache tag '${tag}' has been revalidated` : `Path '${path}' has been revalidated`,
       revalidated_at: new Date().toISOString(),
-      tag
+      tag,
+      path
     });
 
   } catch (error) {
