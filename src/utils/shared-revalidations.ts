@@ -1,27 +1,19 @@
 import { createLogger } from './logger.js';
 import { setTagRevalidation } from './tags-manifest.js';
+import { getErrorStatusCode, type BucketRef } from './gcs-json-object.js';
+import { GcsRevalidationStore } from '../stores/gcs.js';
 import {
-  getErrorStatusCode,
-  isNotFound,
-  isPreconditionFailure,
-  readJsonObject,
-  writeJsonObject,
-  type BucketRef,
-} from './gcs-json-object.js';
+  isRevalidation,
+  type RevalidationStore,
+  type SharedRevalidation,
+  type SharedRevalidationMap,
+} from '../stores/types.js';
+
+export type { SharedRevalidation, SharedRevalidationMap } from '../stores/types.js';
 
 const log = createLogger('SharedRevalidations');
 
-/** A tag's revalidation, as Next's tagsManifest records it, plus when it happened. */
-export interface SharedRevalidation {
-  stale?: number;
-  expired?: number;
-  at: number;
-}
-
-export type SharedRevalidationMap = Record<string, SharedRevalidation>;
-
 export const DEFAULT_TAGS_REFRESH_INTERVAL_MS = 1000;
-const MAX_PRECONDITION_RETRIES = 5;
 
 /** Refresh interval from CACHE_TAGS_REFRESH_INTERVAL_MS (minimum 100 ms). */
 export function resolveTagsRefreshIntervalMs(
@@ -86,13 +78,14 @@ export interface SharedRevalidationsConfig {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Tag revalidations shared by every instance through one GCS object, applied
- * to Next's process-wide tagsManifest. Next and the handlers check route and
- * fetch entries against that manifest, which otherwise only knows the
- * revalidations this process made.
+ * Tag revalidations shared by every instance through a RevalidationStore,
+ * applied to Next's process-wide tagsManifest. Next and the handlers check
+ * route and fetch entries against that manifest, which otherwise only knows
+ * the revalidations this process made.
  */
 export class SharedRevalidations {
   readonly refreshIntervalMs: number;
+  private readonly store: RevalidationStore;
   private readonly recordTimeoutMs: number;
   private readonly batchWindowMs: number;
   private storedCallbacks: { tags: string[]; callback: () => void }[] = [];
@@ -108,16 +101,28 @@ export class SharedRevalidations {
   private readsServedWithout = 0;
   private lastSlowRefresh: Promise<void> | null = null;
   private nextRefreshAt = 0;
-  private lastGeneration: string | number | null = null;
+  private lastStoreVersion: string | number | null = null;
   private refreshFailing = false;
   private loaded = false;
   private onLearnedListener: ((tags: string[]) => Promise<void>) | null = null;
 
+  /** Revalidations in `store`. */
+  constructor(store: RevalidationStore, config?: SharedRevalidationsConfig);
+  /** Revalidations in the GCS object `key`. */
+  constructor(bucket: BucketRef, key: string, config?: SharedRevalidationsConfig);
   constructor(
-    private readonly bucket: BucketRef,
-    private readonly key: string,
-    config: SharedRevalidationsConfig = {}
+    source: RevalidationStore | BucketRef,
+    keyOrConfig?: string | SharedRevalidationsConfig,
+    gcsConfig: SharedRevalidationsConfig = {}
   ) {
+    let config: SharedRevalidationsConfig;
+    if (typeof keyOrConfig === 'string') {
+      this.store = new GcsRevalidationStore(source as BucketRef, keyOrConfig);
+      config = gcsConfig;
+    } else {
+      this.store = source as RevalidationStore;
+      config = keyOrConfig ?? {};
+    }
     this.refreshIntervalMs = config.refreshIntervalMs ?? resolveTagsRefreshIntervalMs();
     this.recordTimeoutMs = config.recordTimeoutMs ?? 5000;
     this.batchWindowMs = config.batchWindowMs ?? 250;
@@ -281,8 +286,8 @@ export class SharedRevalidations {
    * several instances at once. Returns the number of revalidations removed.
    */
   async prune(cutoff: number, beforeRemove?: (tags: string[]) => Promise<void>): Promise<number> {
-    const { value: initial } = await readJsonObject<SharedRevalidationMap>(this.bucket, this.key);
-    const stale = Object.entries(initial ?? {})
+    const { revalidations: initial } = await this.store.load();
+    const stale = Object.entries(initial)
       .filter(([, entry]) => !isRevalidation(entry) || entry.at < cutoff)
       .map(([tag]) => tag);
     if (stale.length === 0) {
@@ -291,32 +296,12 @@ export class SharedRevalidations {
 
     await beforeRemove?.(stale);
 
-    for (let attempt = 0; ; attempt++) {
-      const { value: stored, generation } = await readJsonObject<SharedRevalidationMap>(this.bucket, this.key);
-      const kept: SharedRevalidationMap = {};
-      let removed = 0;
-      for (const [tag, entry] of Object.entries(stored ?? {})) {
-        // A tag revalidated again since the first read is kept.
-        if (stale.includes(tag) && (!isRevalidation(entry) || entry.at < cutoff)) {
-          removed++;
-        } else {
-          kept[tag] = entry;
-        }
-      }
-      if (removed === 0) {
-        return 0;
-      }
-      try {
-        await writeJsonObject(this.bucket, this.key, kept, generation);
-        log.info(`Pruned ${removed} revalidation(s) older than ${new Date(cutoff).toISOString()}`);
-        return removed;
-      } catch (error) {
-        if (isPreconditionFailure(error) && attempt < MAX_PRECONDITION_RETRIES) {
-          continue;
-        }
-        throw error;
-      }
+    // The store keeps a tag revalidated again since the read above.
+    const removed = await this.store.prune(cutoff, stale);
+    if (removed > 0) {
+      log.info(`Pruned ${removed} revalidation(s) older than ${new Date(cutoff).toISOString()}`);
     }
+    return removed;
   }
 
   /** Revalidations known to this process (after a refresh, every instance's). */
@@ -327,27 +312,21 @@ export class SharedRevalidations {
   private async doRefresh(): Promise<void> {
     this.nextRefreshAt = Date.now() + this.refreshIntervalMs;
     try {
-      let generation: string | number;
-      try {
-        const [metadata] = await (await this.bucket).file(this.key).getMetadata();
-        generation = metadata.generation ?? 0;
-      } catch (error) {
-        if (isNotFound(error)) {
-          this.loaded = true;
-          return;
-        }
-        throw error;
+      const version = await this.store.version();
+      if (version === null) {
+        this.loaded = true;
+        return;
       }
-      if (generation === this.lastGeneration) {
+      if (version === this.lastStoreVersion) {
         return;
       }
 
-      const { value, generation: readGeneration } = await readJsonObject<SharedRevalidationMap>(this.bucket, this.key);
+      const { revalidations, version: readVersion } = await this.store.load();
       // Started inside the request whose cache read refreshed, which has CPU.
       // Not awaited: cache reads wait on this refresh (refreshWithin), and a
       // CDN purge must neither hold them up nor count as a slow read.
-      void this.notifyLearned(this.learnFromStore(value));
-      this.lastGeneration = readGeneration;
+      void this.notifyLearned(this.learnFromStore(revalidations));
+      this.lastStoreVersion = readVersion;
       if (this.refreshFailing) {
         log.warn('Reading shared revalidations recovered');
         this.refreshFailing = false;
@@ -368,31 +347,10 @@ export class SharedRevalidations {
     const snapshotVersion = this.version;
     const batch = new Map(this.unwritten);
     try {
-      for (let attempt = 0; ; attempt++) {
-        const { value: stored, generation } = await readJsonObject<SharedRevalidationMap>(this.bucket, this.key);
+      await this.store.record(Object.fromEntries(batch), (stored) => {
         // Not awaited: this write holds up a revalidation's response.
         void this.notifyLearned(this.learnFromStore(stored));
-        const merged: SharedRevalidationMap = { ...stored };
-        let changed = false;
-        for (const [tag, entry] of batch) {
-          if (!isRevalidation(merged[tag]) || merged[tag].at < entry.at) {
-            merged[tag] = entry;
-            changed = true;
-          }
-        }
-        if (!changed) {
-          break;
-        }
-        try {
-          await writeJsonObject(this.bucket, this.key, merged, generation);
-          break;
-        } catch (error) {
-          if (isPreconditionFailure(error) && attempt < MAX_PRECONDITION_RETRIES) {
-            continue;
-          }
-          throw error;
-        }
-      }
+      });
 
       for (const [tag, entry] of batch) {
         if (this.unwritten.get(tag) === entry) {
@@ -425,8 +383,8 @@ export class SharedRevalidations {
    * Learn what the store holds. Returns the tags that are new to this process,
    * except on its first read, before which it served nothing from the cache.
    */
-  private learnFromStore(stored: SharedRevalidationMap | null | undefined): string[] {
-    const learned = stored ? this.learn(stored) : [];
+  private learnFromStore(stored: SharedRevalidationMap): string[] {
+    const learned = this.learn(stored);
     const firstRead = !this.loaded;
     this.loaded = true;
     return firstRead ? [] : learned;
@@ -463,22 +421,26 @@ export class SharedRevalidations {
   }
 }
 
-/** Stored data is read back from GCS, so check its shape before trusting it. */
-function isRevalidation(value: unknown): value is SharedRevalidation {
-  return typeof value === 'object' && value !== null && typeof (value as SharedRevalidation).at === 'number';
+// Keyed by `bucket/object` for GCS, or by the store itself.
+const stores = new Map<string | RevalidationStore, SharedRevalidations>();
+
+/** One instance per (bucket, object) per process; handlers are constructed per request. */
+export function getSharedRevalidations(bucketName: string, bucket: BucketRef, key: string): SharedRevalidations {
+  return getOrCreate(`${bucketName}/${key}`, () => new SharedRevalidations(bucket, key));
 }
 
-const stores = new Map<string, SharedRevalidations>();
+/** One instance per store per process, for a store a handler was given. */
+export function getSharedRevalidationsFor(store: RevalidationStore): SharedRevalidations {
+  return getOrCreate(store, () => new SharedRevalidations(store));
+}
 
-/** One store per (bucket, object) per process; handlers are constructed per request. */
-export function getSharedRevalidations(bucketName: string, bucket: BucketRef, key: string): SharedRevalidations {
-  const id = `${bucketName}/${key}`;
-  let store = stores.get(id);
-  if (!store) {
-    store = new SharedRevalidations(bucket, key);
-    stores.set(id, store);
+function getOrCreate(id: string | RevalidationStore, create: () => SharedRevalidations): SharedRevalidations {
+  let shared = stores.get(id);
+  if (!shared) {
+    shared = create();
+    stores.set(id, shared);
   }
-  return store;
+  return shared;
 }
 
 /**

@@ -22,16 +22,10 @@ import {
   createEdgeCacheClearer,
   settledWithin,
 } from '../../edge/edge-cache-clear.js';
-import {
-  getSharedBucket,
-  readJsonObject,
-  writeJsonObject,
-  isPreconditionFailure,
-  isNotFound,
-  getErrorStatusCode,
-} from '../../utils/gcs-json-object.js';
+import { getSharedBucket, getErrorStatusCode } from '../../utils/gcs-json-object.js';
+import { GcsBuildMetaStore, GcsUseCacheTagStore } from '../../stores/gcs.js';
+import { mergeTagTimestamps, type BuildMetaStore, type UseCacheTagStore } from '../../stores/types.js';
 
-type TagTimestamps = Record<string, number>;
 type StoredUseCacheEntry = SerializedUseCacheEntry & { __buildId?: string };
 
 const DEFAULT_MEMORY_MB = 32;
@@ -84,16 +78,18 @@ class MemoryEntries {
   }
 }
 
-const MAX_PRECONDITION_RETRIES = 3;
 const PERSIST_BASE_BACKOFF_MS = 1000;
 const PERSIST_MAX_BACKOFF_MS = 60_000;
 
-interface BuildMeta {
-  buildId: string;
-  timestamp: number;
-}
-
 const log = createLogger('UseCacheGcsHandler');
+
+/** Where UseCacheGcsHandler keeps its shared state other than cache entries. */
+export interface UseCacheGcsHandlerStores {
+  /** Tag invalidation times. Default: `use-cache/_tags.json` in CACHE_BUCKET. */
+  tags?: UseCacheTagStore;
+  /** The build last recorded as current. Default: `use-cache/_build-meta.json` in CACHE_BUCKET. */
+  buildMeta?: BuildMetaStore;
+}
 
 /**
  * Google Cloud Storage cache handler for Next.js 16 'use cache' directive.
@@ -105,7 +101,6 @@ const log = createLogger('UseCacheGcsHandler');
  */
 export class UseCacheGcsHandler implements UseCacheHandler {
   private readonly bucket: Promise<Bucket>;
-  private readonly tagsBucket: Promise<Bucket>;
   private readonly cachePrefix: string;
   private readonly tagsKey: string;
   // Resolved once per instance, not per call: getCacheGenerationId()'s last-resort
@@ -115,9 +110,10 @@ export class UseCacheGcsHandler implements UseCacheHandler {
   // spuriously mismatch even within the same build.
   // Holds the generation ID; the `buildId`/`__buildId` field names are kept.
   private readonly buildId: string = getCacheGenerationId();
-  private readonly buildMetaKey: string;
+  private readonly tagStore: UseCacheTagStore;
+  private readonly buildMetaStore: BuildMetaStore;
   private readonly edgeCacheClearer: EdgeCacheClear | null;
-  private tagTimestamps: Map<string, number> = new Map();
+  private readonly tagTimestamps = new Map<string, number>();
   // Per process. A memory hit resolves in a microtask; a GCS read would outlast the
   // one task Next's cached-navigations render waits before its dynamic stage, so the
   // result would miss the static stage the client reuses.
@@ -136,7 +132,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
   private persistFailures = 0;
   private persistRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(config: { memoryMb?: number } = {}) {
+  constructor(config: { memoryMb?: number; stores?: UseCacheGcsHandlerStores } = {}) {
     const bucketName = process.env.CACHE_BUCKET;
     if (!bucketName) {
       throw new Error('CACHE_BUCKET environment variable is required for GCS cache handler');
@@ -148,12 +144,14 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     // Two clients on purpose: unconditional entry writes disable retries on
     // their client's shared state, which must not leak into tag writes.
     this.bucket = getSharedBucket(bucketName, 'entries');
-    this.tagsBucket = getSharedBucket(bucketName, 'tags');
+    const tagsBucket = getSharedBucket(bucketName, 'tags');
 
     const envPrefix = getEnvironmentPrefix();
     this.cachePrefix = `${envPrefix}use-cache/`;
     this.tagsKey = `${this.cachePrefix}_tags.json`;
-    this.buildMetaKey = `${this.cachePrefix}_build-meta.json`;
+    this.tagStore = config.stores?.tags ?? new GcsUseCacheTagStore(this.bucket, tagsBucket, this.tagsKey, log);
+    this.buildMetaStore =
+      config.stores?.buildMeta ?? new GcsBuildMetaStore(this.bucket, `${this.cachePrefix}_build-meta.json`, log);
 
     this.edgeCacheClearer = createEdgeCacheClearer();
 
@@ -181,24 +179,14 @@ export class UseCacheGcsHandler implements UseCacheHandler {
   }
 
   private async checkBuildInvalidation(): Promise<void> {
-    const file = (await this.bucket).file(this.buildMetaKey);
-
-    // undefined: none stored. Not valid JSON: an unknown previous generation.
+    // undefined: none stored. '': not a JSON object, an unknown previous generation.
     let previousBuildId: string | undefined;
     try {
-      const [data] = await file.download();
-      try {
-        previousBuildId = (JSON.parse(data.toString()) as BuildMeta).buildId;
-      } catch {
-        log.warn('Stored build metadata is not valid JSON; treating it as a different build');
-        previousBuildId = '';
-      }
+      previousBuildId = (await this.buildMetaStore.read())?.buildId;
     } catch (error) {
-      if (!isNotFound(error)) {
-        // Not a first run: leave the check, and _build-meta.json, to the retry.
-        log.warn('Could not read build metadata; the build check is retried on the next cache read or write:', error);
-        throw error;
-      }
+      // Not a first run: leave the check, and the stored build, to the retry.
+      log.warn('Could not read build metadata; the build check is retried on the next cache read or write:', error);
+      throw error;
     }
 
     if (previousBuildId !== undefined && previousBuildId !== this.buildId) {
@@ -222,10 +210,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     }
 
     try {
-      await file.save(JSON.stringify({ buildId: this.buildId, timestamp: Date.now() }), {
-        resumable: false,
-        metadata: { contentType: 'application/json' },
-      });
+      await this.buildMetaStore.write({ buildId: this.buildId, timestamp: Date.now() });
     } catch (error) {
       log.warn('Error writing build meta:', error);
     }
@@ -244,32 +229,13 @@ export class UseCacheGcsHandler implements UseCacheHandler {
 
   private async loadTagTimestamps(): Promise<void> {
     try {
-      const file = (await this.bucket).file(this.tagsKey);
-      const [exists] = await file.exists();
-
-      if (!exists) {
-        // Only reset if not already populated by local operations
-        if (this.tagTimestamps.size === 0) {
-          this.tagTimestamps = new Map();
-        }
-        return;
+      const stored = await this.tagStore.load();
+      if (stored) {
+        mergeTagTimestamps(this.tagTimestamps, stored);
       }
-
-      const [data] = await file.download();
-      this.mergeTagTimestamps(JSON.parse(data.toString()));
     } catch (error) {
       log.warn('Error loading tag timestamps:', error);
       // Don't reset - keep existing in-memory state
-    }
-  }
-
-  /** Merge stored timestamps into memory, keeping the newer value per tag. */
-  private mergeTagTimestamps(stored: TagTimestamps): void {
-    for (const [tag, timestamp] of Object.entries(stored)) {
-      const existing = this.tagTimestamps.get(tag);
-      if (!existing || timestamp > existing) {
-        this.tagTimestamps.set(tag, timestamp);
-      }
     }
   }
 
@@ -308,28 +274,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     this.persistDirty = false;
 
     try {
-      for (let attempt = 0; ; attempt++) {
-        const { value: stored, generation } = await readJsonObject<TagTimestamps>(this.tagsBucket, this.tagsKey);
-        if (stored) {
-          this.mergeTagTimestamps(stored);
-        }
-
-        const merged = Object.fromEntries(this.tagTimestamps);
-        if (stored && sameTimestamps(stored, merged)) {
-          break;
-        }
-
-        try {
-          await writeJsonObject(this.tagsBucket, this.tagsKey, merged, generation);
-          break;
-        } catch (error) {
-          if (isPreconditionFailure(error) && attempt < MAX_PRECONDITION_RETRIES) {
-            log.debug(`Tag timestamps changed underneath us (generation ${generation}), re-reading`);
-            continue;
-          }
-          throw error;
-        }
-      }
+      await this.tagStore.update(this.tagTimestamps);
 
       if (this.persistFailures > 0) {
         log.warn(`Tag timestamps write recovered after ${this.persistFailures} failed attempt(s)`);
@@ -704,14 +649,6 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       keys,
     };
   }
-}
-
-function sameTimestamps(a: TagTimestamps, b: TagTimestamps): boolean {
-  const aKeys = Object.keys(a);
-  if (aKeys.length !== Object.keys(b).length) {
-    return false;
-  }
-  return aKeys.every((tag) => a[tag] === b[tag]);
 }
 
 export default UseCacheGcsHandler;
