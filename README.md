@@ -1,23 +1,31 @@
 # @pantheon-systems/nextjs-cache-handler
 
-Custom cache handler for Next.js with support for Google Cloud Storage and file-based caching. Designed for Pantheon's Next.js hosting platform.
+Custom cache handler for Next.js with support for Google Cloud Storage and
+file-based caching. Designed for Pantheon's Next.js hosting platform.
 
 ## Supported versions
 
 [![Next.js 15](https://github.com/pantheon-systems/nextjs-cache-handler/actions/workflows/next-15.yml/badge.svg?branch=main&event=push)](https://github.com/pantheon-systems/nextjs-cache-handler/actions/workflows/next-15.yml?query=branch%3Amain)
 [![Next.js 16](https://github.com/pantheon-systems/nextjs-cache-handler/actions/workflows/next-16.yml/badge.svg?branch=main&event=push)](https://github.com/pantheon-systems/nextjs-cache-handler/actions/workflows/next-16.yml?query=branch%3Amain)
 
-Each badge shows whether the tests on `main` pass against the newest Next.js 15 and 16 releases.
+Each badge shows whether the tests on `main` pass against the newest Next.js 15
+and 16 releases.
 
 ## Features
 
-- **Dual Cache Handlers**: Support for both GCS (production) and file-based (development) caching
-- **Next.js 16 `use cache` Support**: Handlers for the new `cacheHandlers` (plural) API
-- **Tag-Based Invalidation**: Efficient O(1) cache invalidation using tag mapping
-- **Edge Cache Clearing**: Automatic CDN cache invalidation on Pantheon infrastructure
+- **Dual Cache Handlers**: Support for both GCS (production) and file-based
+  (development) caching
+- **Next.js 16 `use cache` Support**: Handlers for the new `cacheHandlers`
+  (plural) API
+- **Tag-Based Invalidation**: Efficient O(1) cache invalidation using tag
+  mapping
+- **Edge Cache Clearing**: Automatic CDN cache invalidation on Pantheon
+  infrastructure
 - **Build-Aware Caching**: Automatically invalidates route cache on new builds
 - **Static Route Preservation**: Preserves SSG routes during cache clearing
-- **Edge-Runtime Safe**: Ships an edge-safe entry so a globally-configured cache handler doesn't break edge routes or edge middleware (see [Edge runtime safety](#edge-runtime-safety))
+- **Edge-Runtime Safe**: Ships an edge-safe entry so a globally-configured cache
+  handler doesn't break edge routes or edge middleware (see [Edge runtime
+  safety](#edge-runtime-safety))
 
 ## Installation
 
@@ -66,18 +74,19 @@ does zero-touch), Next.js bundles it into **edge routes and edge middleware**
 too. If the entry point pulled in `fs`, those edge builds would fail with
 `edge runtime does not support Node.js 'fs'` (or `Can't resolve 'net'`).
 
-To avoid that, the package ships a separate **edge-safe entry** exposing the same
-API backed by no-op handlers, and maps it through the `edge-light`, `worker`,
-`workerd`, and `browser` [export conditions](https://nodejs.org/api/packages.html#conditional-exports).
-Next's edge compiler resolves the edge-safe entry; the Node server resolves the
-real handlers. No configuration is needed — importing `@pantheon-systems/nextjs-cache-handler`
-just works in both runtimes.
+To avoid that, the package ships a separate **edge-safe entry** exposing the
+same API backed by no-op handlers, and maps it through the `edge-light`,
+`worker`, `workerd`, and `browser` [export
+conditions](https://nodejs.org/api/packages.html#conditional-exports). Next's
+edge compiler resolves the edge-safe entry; the Node server resolves the real
+handlers. No configuration is needed — importing
+`@pantheon-systems/nextjs-cache-handler` just works in both runtimes.
 
 > ⚠️ **Do not add this package to `transpilePackages`.** Transpiling a package
 > makes Next's edge compiler bundle its source and **ignore the `edge-light`
-> export condition**, which drags the Node handlers back into the edge bundle and
-> reintroduces the `fs`/`net` build failure. Leave it as a normal (externalized)
-> dependency.
+> export condition**, which drags the Node handlers back into the edge bundle
+> and reintroduces the `fs`/`net` build failure. Leave it as a normal
+> (externalized) dependency.
 
 Edge routes/middleware never persist to the shared cache, so the edge no-op
 handlers are correct: reads miss and writes are dropped at the edge, while the
@@ -126,7 +135,8 @@ interface CacheHandlerConfig {
 
 ### `createCacheHandler(config?)`
 
-Factory function that returns the appropriate cache handler class based on configuration.
+Factory function that returns the appropriate cache handler class based on
+configuration.
 
 ```typescript
 import { createCacheHandler } from '@pantheon-systems/nextjs-cache-handler';
@@ -143,7 +153,9 @@ const GcsCacheHandler = createCacheHandler({ type: 'gcs' });
 
 ### `getSharedCacheStats(options?)`
 
-Returns cache statistics for the current environment. Every entry is read, so on a large cache pass `{ limit }` to read at most that many entries per cache type (fetch, route, image).
+Returns cache statistics for the current environment. Every entry is read, so on
+a large cache pass `{ limit }` to read at most that many entries per cache type
+(fetch, route, image).
 
 ```typescript
 import { getSharedCacheStats } from '@pantheon-systems/nextjs-cache-handler';
@@ -161,12 +173,14 @@ console.log(stats);
 
 ### `getSharedCacheCounts()`
 
-Counts the objects in each cache and reads the size of the tag-to-keys mapping and the recorded
-build, without reading any entry. On GCS that is one list request per 1,000 objects plus two small
-reads, so it suits a large cache where `getSharedCacheStats()` would download every object. Route
-objects are also counted by the build that wrote them (GCS only): any key other than
-`buildMeta.buildId` is left over from an earlier build and never served, and `unstamped` counts
-entries written before 0.13.4. Rejects when the cache can't be read, rather than reporting zeros.
+Counts the objects in each cache and reads the size of the tag-to-keys mapping
+and the recorded build, without reading any entry. On GCS that is one list
+request per 1,000 objects plus two small reads, so it suits a large cache where
+`getSharedCacheStats()` would download every object. Route objects are also
+counted by the build that wrote them (GCS only): any key other than
+`buildMeta.buildId` is left over from an earlier build and never served, and
+`unstamped` counts entries written before 0.13.4. Rejects when the cache can't
+be read, rather than reporting zeros.
 
 ```typescript
 import { getSharedCacheCounts } from '@pantheon-systems/nextjs-cache-handler';
@@ -181,8 +195,9 @@ const counts = await getSharedCacheCounts();
 // }
 ```
 
-Each call lists the whole cache. If you expose it through a route, require authentication: it
-reveals how the cache is structured, and unauthenticated callers could run up list requests.
+Each call lists the whole cache. If you expose it through a route, require
+authentication: it reveals how the cache is structured, and unauthenticated
+callers could run up list requests.
 
 ### `clearSharedCache()`
 
@@ -208,7 +223,8 @@ export default FileCacheHandler;
 
 ## Next.js 16 `use cache` Handlers
 
-Next.js 16 introduces the `'use cache'` directive with a new `cacheHandlers` (plural) configuration. This package provides handlers for it.
+Next.js 16 introduces the `'use cache'` directive with a new `cacheHandlers`
+(plural) configuration. This package provides handlers for it.
 
 ### 1. Create a use-cache handler file
 
@@ -262,7 +278,9 @@ export default nextConfig;
 
 ### `createUseCacheHandler(config?)`
 
-Factory function that returns the appropriate use-cache handler. Accepts the same `type` option (`'auto'`, `'file'`, `'gcs'`), plus `memoryMb` for the GCS handler's per-process memory (overrides `CACHE_USE_CACHE_MEMORY_MB`).
+Factory function that returns the appropriate use-cache handler. Accepts the
+same `type` option (`'auto'`, `'file'`, `'gcs'`), plus `memoryMb` for the GCS
+handler's per-process memory (overrides `CACHE_USE_CACHE_MEMORY_MB`).
 
 ### `getUseCacheStats()`
 
@@ -289,7 +307,8 @@ The handler distinguishes between two cache types:
 
 ## Tag-Based Invalidation
 
-The handler maintains a tag-to-keys mapping for efficient O(1) cache invalidation:
+The handler maintains a tag-to-keys mapping for efficient O(1) cache
+invalidation:
 
 ```typescript
 // When setting cache with tags
@@ -344,29 +363,31 @@ A freshly cached page can therefore be absent from the mapping for up to the
 flush interval. A `revalidateTag()` on another process in that window cannot
 purge it, so the process that flushes the key does: after each flush it purges
 the keys whose tags were revalidated after they were cached. The CDN can then
-serve such a page stale for up to one flush interval. Raise `CACHE_TAGS_FLUSH_INTERVAL_MS` if a site that runs many
-instances still logs `429` warnings during cold-cache bursts; lower it (minimum
-`1000`) if the mapping lag matters more than write headroom.
+serve such a page stale for up to one flush interval. Raise
+`CACHE_TAGS_FLUSH_INTERVAL_MS` if a site that runs many instances still logs
+`429` warnings during cold-cache bursts; lower it (minimum `1000`) if the
+mapping lag matters more than write headroom.
 
 Two situations still lose pending updates, and a lost update means a later
-`revalidateTag()` will not purge the CDN for that page: writes failing for
-more than 10 minutes (the pending batch is then dropped, logged as an error), and a
-process exiting with updates still queued. The shared object accepts one write per
-second in total, so a service that runs more than about 10 instances through a
-cold-cache event will see updates lag and, if many instances stop within the same
-few seconds, some of them exit with updates pending. Raise the flush interval, or
-keep max instances near that figure, for such sites. Next.js exits on `SIGTERM` before the
-handler can flush. If your app sets `NEXT_MANUAL_SIG_HANDLE` and handles the
-signal itself, call `flushSharedTagsMapping()` from this package before exiting.
-It retries a failed write until a deadline (`{ timeoutMs }`, default 8000 ms, inside
-Cloud Run's 10 s grace period), since several instances shutting down together take
-turns on the shared object.
-Call it from process-level code such as a custom `server.js`, which shares the
-module instance Next.js loaded the cache handler into. Code that Next.js bundles
-(route handlers, `instrumentation.ts`) may get its own copy of the package with
-an empty buffer registry, so a call from there does not flush anything. The function
-returns the number of buffers it flushed. A `0` from a shutdown hook that should
-have had pending updates means it ran in the wrong module instance.
+`revalidateTag()` will not purge the CDN for that page: writes failing for more
+than 10 minutes (the pending batch is then dropped, logged as an error), and a
+process exiting with updates still queued. The shared object accepts one write
+per second in total, so a service that runs more than about 10 instances through
+a cold-cache event will see updates lag and, if many instances stop within the
+same few seconds, some of them exit with updates pending. Raise the flush
+interval, or keep max instances near that figure, for such sites. Next.js exits
+on `SIGTERM` before the handler can flush. If your app sets
+`NEXT_MANUAL_SIG_HANDLE` and handles the signal itself, call
+`flushSharedTagsMapping()` from this package before exiting. It retries a failed
+write until a deadline (`{ timeoutMs }`, default 8000 ms, inside Cloud Run's 10
+s grace period), since several instances shutting down together take turns on
+the shared object. Call it from process-level code such as a custom `server.js`,
+which shares the module instance Next.js loaded the cache handler into. Code
+that Next.js bundles (route handlers, `instrumentation.ts`) may get its own copy
+of the package with an empty buffer registry, so a call from there does not
+flush anything. The function returns the number of buffers it flushed. A `0`
+from a shutdown hook that should have had pending updates means it ran in the
+wrong module instance.
 
 ### Revalidations across processes
 
@@ -392,47 +413,46 @@ message reports how many cache reads were served without it.
 A process that had not refreshed yet can put the old page back in the CDN
 between steps 2 and 3. So each process, when it reads a revalidation that
 another process made, purges the CDN for the pages it served from its cache
-after that revalidation. The purge starts inside the request that read it
-(which has CPU) without holding up its cache reads. A process that served none
-of those pages does not send a purge, and never purges the whole site. (Revalidations
-it finds on its first read are skipped, because it had not served any pages
-before then.) The second purge in step 3 is a backstop, for a process that served the
+after that revalidation. The purge starts inside the request that read it (which
+has CPU) without holding up its cache reads. A process that served none of those
+pages does not send a purge, and never purges the whole site. (Revalidations it
+finds on its first read are skipped, because it had not served any pages before
+then.) The second purge in step 3 is a backstop, for a process that served the
 old page and then received no further requests.
 
-With `CACHE_PURGE_MODE=keys`, that purge is by key, and no paths: each revalidated
-tag the process sent in a cacheable response's `Surrogate-Key` since the
-revalidation. A process remembers when it last sent each key, within about 4 MB
-of memory, forgetting the least recently sent first. With `both`, it sends those
-key purges as well as the path purges.
+With `CACHE_PURGE_MODE=keys`, that purge is by key, and no paths: each
+revalidated tag the process sent in a cacheable response's `Surrogate-Key` since
+the revalidation. A process remembers when it last sent each key, within about 4
+MB of memory, forgetting the least recently sent first. With `both`, it sends
+those key purges as well as the path purges.
 
 A server action that revalidates responds after step 2; step 3 runs on a timer.
 Second purges that come due within 1 s of each other are sent together, each
 path and key once, so a burst of revalidations sends about one purge per second
 per process. A process that gets no CPU between requests (Cloud Run with
-request-based CPU allocation) sends an overdue second purge at its next
-request; one that stops before then loses it unless the app calls
+request-based CPU allocation) sends an overdue second purge at its next request;
+one that stops before then loses it unless the app calls
 `flushSharedTagsMapping()` at shutdown, which sends it (waiting until it is due,
 within its deadline) and waits for the answer until the deadline, logging a
-warning for purges still unanswered then. A route handler responds first; Next.js finishes the
-revalidation after the response. If the revalidation could not be stored within
-5 s, it is retried on later cache reads and the second purge is scheduled once
-it is stored; `flushSharedTagsMapping()` also stores such revalidations at
-shutdown.
+warning for purges still unanswered then. A route handler responds first;
+Next.js finishes the revalidation after the response. If the revalidation could
+not be stored within 5 s, it is retried on later cache reads and the second
+purge is scheduled once it is stored; `flushSharedTagsMapping()` also stores
+such revalidations at shutdown.
 
 ### How long revalidations are kept
 
 `revalidations.json` holds one entry per revalidated tag. At each deploy, the
 first process of the new build removes the entries older than the previous
 build: by then only `fetch()` and `unstable_cache` entries can be older than
-those revalidations (route and `use cache` entries from an earlier build are
-not served), so it first deletes the fetch entries the tags
-mapping lists under those tags. The object therefore holds roughly the
-revalidations made since the previous deploy. Each build records when its
-prerenders were written (`builtAt` in `build-meta.json`, less a minute's
-margin), so the first deploy after upgrading does not prune anything; pruning starts at
-the one after. A fetch entry missing from the tags mapping (one whose mapping
-update was lost) is not deleted and is served again once its revalidation is
-pruned.
+those revalidations (route and `use cache` entries from an earlier build are not
+served), so it first deletes the fetch entries the tags mapping lists under
+those tags. The object therefore holds roughly the revalidations made since the
+previous deploy. Each build records when its prerenders were written (`builtAt`
+in `build-meta.json`, less a minute's margin), so the first deploy after
+upgrading does not prune anything; pruning starts at the one after. A fetch
+entry missing from the tags mapping (one whose mapping update was lost) is not
+deleted and is served again once its revalidation is pruned.
 
 With `CACHE_PURGE_MODE=keys`, a deploy prunes by age instead, and deletes no
 fetch entries: it removes the revalidations older than
@@ -499,61 +519,193 @@ same generation precondition, and backs off on failure.
 
 ## Edge Cache Clearing
 
-When deployed on Pantheon, the cache handlers automatically clear the CDN edge cache when cache entries are invalidated. This is triggered by:
+When deployed on Pantheon, the cache handlers automatically clear the CDN edge
+cache when cache entries are invalidated. This is triggered by:
 
 - `revalidateTag()` calls (clears matching surrogate keys and paths)
 - `revalidatePath()` calls (clears the specific path from the CDN)
-- ISR regeneration storing a page (clears that page's paths, or in keys mode an App Router page's `_N_T_<path>` key)
+- ISR regeneration storing a page (clears that page's paths, or in keys mode an
+  App Router page's `_N_T_<path>` key)
 - A new build, when a starting process detects it (clears the whole CDN)
-- Another instance's revalidation, once this process reads it (clears the paths this process served from cache since, or in keys mode the tags it sent as keys since)
+- Another instance's revalidation, once this process reads it (clears the paths
+  this process served from cache since, or in keys mode the tags it sent as keys
+  since)
 
-With `CACHE_PURGE_MODE=keys`, the default (it needs `Surrogate-Key` capture, which is on unless `CACHE_SURROGATE_KEYS=off`), `revalidateTag()` and `revalidatePath()` purge each revalidated tag as a key, and no paths. Every response the CDN stores then carries its tags, so a tag's key reaches each page it affects, however many there are and whichever process cached them, and the tag-to-keys mapping is not read. `revalidatePath()` purges its `_N_T_<path>` tag, and `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole CDN. A process that reads another's revalidation purges the tags it sent as keys since then (see [Revalidations across processes](#revalidations-across-processes)). ISR regeneration of an App Router page purges its `_N_T_<path>` key, which also covers the page's RSC and prefetch requests; `both` purges the path as well. A Pages Router page is still purged by path, with its data route. Keys mode does not write the tag-to-keys mapping (see [How the mapping is written to GCS](#how-the-mapping-is-written-to-gcs)).
+With `CACHE_PURGE_MODE=keys`, the default (it needs `Surrogate-Key` capture,
+which is on unless `CACHE_SURROGATE_KEYS=off`), `revalidateTag()` and
+`revalidatePath()` purge each revalidated tag as a key, and no paths. Every
+response the CDN stores then carries its tags, so a tag's key reaches each page
+it affects, however many there are and whichever process cached them, and the
+tag-to-keys mapping is not read. `revalidatePath()` purges its `_N_T_<path>`
+tag, and `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page
+carries, instead of the whole CDN. A process that reads another's revalidation
+purges the tags it sent as keys since then (see [Revalidations across
+processes](#revalidations-across-processes)). ISR regeneration of an App Router
+page purges its `_N_T_<path>` key, which also covers the page's RSC and prefetch
+requests; `both` purges the path as well. A Pages Router page is still purged by
+path, with its data route. Keys mode does not write the tag-to-keys mapping (see
+[How the mapping is written to GCS](#how-the-mapping-is-written-to-gcs)).
 
-Edge cache clearing is enabled when the `OUTBOUND_PROXY_ENDPOINT` environment variable is set (automatically configured on Pantheon). `revalidateTag()` and `revalidatePath()` wait for the first purge, and a new build waits for its full purge before the process serves its first request, in both cases for at most 10 s (see below); the other purges run in the background. A failed purge never fails the cache operation.
+Edge cache clearing is enabled when the `OUTBOUND_PROXY_ENDPOINT` environment
+variable is set (automatically configured on Pantheon). `revalidateTag()` and
+`revalidatePath()` wait for the first purge, and a new build waits for its full
+purge before the process serves its first request, in both cases for at most 10
+s (see below); the other purges run in the background. A failed purge never
+fails the cache operation.
 
 ### Limits on purge requests
 
-One `revalidateTag()` can affect thousands of pages: a tag for a menu that every page renders is on every page. Purging each of those by path used to mean one request per page, all started together, which could leave the server unable to answer visitors until they finished. Purges are now bounded:
+One `revalidateTag()` can affect thousands of pages: a tag for a menu that every
+page renders is on every page. Purging each of those by path used to mean one
+request per page, all started together, which could leave the server unable to
+answer visitors until they finished. Purges are now bounded:
 
-- **At most `CACHE_PURGE_CONCURRENCY` purge requests are in flight** (default `10`) per server process. Others wait.
-- **More than `CACHE_PURGE_MAX_PATHS` path purges outstanding become one full purge** (default `200`). The count is the paths a purge adds (paths already waiting are not counted again) plus the path purges still waiting to be sent, so many small purges arriving together are bounded too. The tags are still sent as surrogate keys. The handler logs `One purge added <n> paths, over CACHE_PURGE_MAX_PATHS (<max>): purging the whole edge cache instead`.
-- **Repeats are merged.** A path, key or full purge that is already waiting is not sent twice. One already in flight is sent once more after it, however often it is requested meanwhile.
-- **The handler pauses when the purge service is overloaded.** After a 429 or 5xx it stops sending for the response's `Retry-After`, or for 1 s doubling, in both cases at most 30 s, and logs `Purge service answered HTTP <status>: pausing edge purges for <n> ms`. A path or key purge that was refused is not sent again; a full purge is, up to three times in all, because it can stand for hundreds of paths. Purges waiting, and those requested during the pause, are sent after it: one at a time until the service answers normally, then at the usual limit.
-- **When the pauses of refusals in a row add up to two minutes, the handler gives up on what is waiting.** With the default doubling that is the eighth refusal; a service that asks for longer pauses with `Retry-After` gets there in fewer. It logs `It has refused <n> requests in a row through <n> s of pauses: gave up on <n> edge purges that were waiting`, and the CDN keeps those entries until they expire or are purged again. Purges requested afterwards are queued and given the same two minutes; until the service answers a request normally they go one at a time, a pause apart.
-- **`revalidateTag()`, `revalidatePath()` and a starting process wait at most 10 s for their purge.** A purge that takes longer, because it is waiting its turn, is still sent; the caller just stops waiting for it. When a pause after a refusal has 10 s or more left, `revalidateTag()` and `revalidatePath()` do not wait at all: the purge is queued and sent when the pause ends. A new build waits only for the first answer to its full purge: if that is a refusal it starts serving, and the purge is sent again in the background. `clearEdgeCachePaths()` and `clearEdgeCache()` wait for the real result, which under sustained refusals can take until the handler gives up, two minutes of pauses plus the requests in between.
+- **At most `CACHE_PURGE_CONCURRENCY` purge requests are in flight** (default
+  `10`) per server process. Others wait.
+- **More than `CACHE_PURGE_MAX_PATHS` path purges outstanding become one full
+  purge** (default `200`). The count is the paths a purge adds (paths already
+  waiting are not counted again) plus the path purges still waiting to be sent,
+  so many small purges arriving together are bounded too. The tags are still
+  sent as surrogate keys. The handler logs `One purge added <n> paths, over
+  CACHE_PURGE_MAX_PATHS (<max>): purging the whole edge cache instead`.
+- **Repeats are merged.** A path, key or full purge that is already waiting is
+  not sent twice. One already in flight is sent once more after it, however
+  often it is requested meanwhile.
+- **The handler pauses when the purge service is overloaded.** After a 429 or
+  5xx it stops sending for the response's `Retry-After`, or for 1 s doubling, in
+  both cases at most 30 s, and logs
+  `Purge service answered HTTP <status>: pausing edge purges for <n> ms`. A path
+  or key purge that was refused is not sent again; a full purge is, up to three
+  times in all, because it can stand for hundreds of paths. Purges waiting, and
+  those requested during the pause, are sent after it: one at a time until the
+  service answers normally, then at the usual limit.
+- **When the pauses of refusals in a row add up to two minutes, the handler
+  gives up on what is waiting.** With the default doubling that is the eighth
+  refusal; a service that asks for longer pauses with `Retry-After` gets there
+  in fewer. It logs `It has refused <n> requests in a row through <n> s of
+  pauses: gave up on <n> edge purges that were waiting`, and the CDN keeps those
+  entries until they expire or are purged again. Purges requested afterwards are
+  queued and given the same two minutes; until the service answers a request
+  normally they go one at a time, a pause apart.
+- **`revalidateTag()`, `revalidatePath()` and a starting process wait at most 10
+  s for their purge.** A purge that takes longer, because it is waiting its
+  turn, is still sent; the caller just stops waiting for it. When a pause after
+  a refusal has 10 s or more left, `revalidateTag()` and `revalidatePath()` do
+  not wait at all: the purge is queued and sent when the pause ends. A new build
+  waits only for the first answer to its full purge: if that is a refusal it
+  starts serving, and the purge is sent again in the background.
+  `clearEdgeCachePaths()` and `clearEdgeCache()` wait for the real result, which
+  under sustained refusals can take until the handler gives up, two minutes of
+  pauses plus the requests in between.
 
-The trade-off: a full purge clears everything the CDN holds for the site, not only the affected pages, so the next request for each page goes to the origin. If your tags cover most of your pages, most revalidations will be full purges. To purge by path more often, raise `CACHE_PURGE_MAX_PATHS`; each path is one request to a shared service, so raise it with care. Tags that cover fewer pages keep revalidations under the limit.
+The trade-off: a full purge clears everything the CDN holds for the site, not
+only the affected pages, so the next request for each page goes to the origin.
+If your tags cover most of your pages, most revalidations will be full purges.
+To purge by path more often, raise `CACHE_PURGE_MAX_PATHS`; each path is one
+request to a shared service, so raise it with care. Tags that cover fewer pages
+keep revalidations under the limit.
 
-To get close to the earlier behaviour, set `CACHE_PURGE_MAX_PATHS` very high and `CACHE_PURGE_CONCURRENCY=200`.
+To get close to the earlier behaviour, set `CACHE_PURGE_MAX_PATHS` very high and
+`CACHE_PURGE_CONCURRENCY=200`.
 
 ### Cache tags as Surrogate-Key
 
-Unless `CACHE_SURROGATE_KEYS=off`, every response the CDN can store (a positive `s-maxage`, and none of `private`, `no-store`, `no-cache`) carries the tags of the cache entries it was built from in a `Surrogate-Key` header:
+Unless `CACHE_SURROGATE_KEYS=off`, every response the CDN can store (a positive
+`s-maxage`, and none of `private`, `no-store`, `no-cache`) carries the tags of
+the cache entries it was built from in a `Surrogate-Key` header:
 
-- **Tags are sent as Next.js produced them**, sorted, without duplicates. A tag that is empty, longer than 256 characters, or contains anything but printable ASCII without spaces and commas is left out.
-- **At most `CACHE_SURROGATE_KEYS_MAX` keys** (default `380`, at most `385`) **and 8,000 bytes** are sent. Cloud Run drops a response header line over 8,192 bytes without an error. On Pantheon the header reaches the CDN with each key as a 20-character hash and up to 4 keys added, so at most 389 keys fit. A page the CDN stores without keys can't be purged until the page expires. Over either limit, keys mode sends the response as `private, no-store`, and other modes send the first keys within the limits.
-- **A `Surrogate-Key` the app set is kept** on any route, whether set with `setHeader` or passed to `writeHead`, and the tags are added to it. The tags of a `Cache-Tag` the app set (comma-separated, Cloudflare's form) are added too, since Pantheon's CDN takes keys only from `Surrogate-Key`. The app's keys are checked and limited like tags, and a purge matches them exactly, case included.
-- **Pages Router pages** have no Next.js tags, so they get `_N_T_<pathname>` (`_N_T_/` and `_N_T_/index` for the home page), on the page and on its `/_next/data` JSON, including a `redirect` or `notFound` from `getStaticProps`.
-- **Responses Next.js did not serve from its response cache** (no `x-nextjs-cache` header), such as a route handler, API route or `getServerSideProps` page that sets its own `s-maxage`, have no cache entry and so no tags. They get tags from up to three places, spelled as `revalidatePath()` spells them, without `basePath`:
-  - **The URL the visitor requested:** `_N_T_/layout`, a layout tag for each path segment, `_N_T_<pathname>` and `_N_T_<pathname>/page`. A `/_next/data` JSON route gets its page's tags. The CDN caches the response under this URL.
-  - **The App Router route file that served it**, as Next.js derives them for its own cache entries: a layout tag for each segment of the file's path, and its `/page` or `/route` tag, such as `_N_T_/api/products/[id]/route`. A Pages Router page or API route adds none, because Next.js gives Pages Router routes no implicit tags.
-  - **A rewrite's destination, on Next.js 16.** A response reached through a rewrite (`rewrites` in `next.config`, or middleware) also gets the URL tags of the path it was rewritten to. Next.js 15 doesn't record that path, so there `revalidatePath()` of a literal destination path, such as `revalidatePath('/api/products/7')` for `/shop/7`, doesn't reach the response; `revalidatePath()` of the visitor's URL, or of the destination's dynamic route, such as `revalidatePath('/api/products/[id]', 'layout')`, does.
+- **Tags are sent as Next.js produced them**, sorted, without duplicates. A tag
+  that is empty, longer than 256 characters, or contains anything but printable
+  ASCII without spaces and commas is left out.
+- **At most `CACHE_SURROGATE_KEYS_MAX` keys** (default `380`, at most `385`)
+  **and 8,000 bytes** are sent. Cloud Run drops a response header line over
+  8,192 bytes without an error. On Pantheon the header reaches the CDN with each
+  key as a 20-character hash and up to 4 keys added, so at most 389 keys fit. A
+  page the CDN stores without keys can't be purged until the page expires. Over
+  either limit, keys mode sends the response as `private, no-store`, and other
+  modes send the first keys within the limits.
+- **A `Surrogate-Key` the app set is kept** on any route, whether set with
+  `setHeader` or passed to `writeHead`, and the tags are added to it. The tags
+  of a `Cache-Tag` the app set (comma-separated, Cloudflare's form) are added
+  too, since Pantheon's CDN takes keys only from `Surrogate-Key`. The app's keys
+  are checked and limited like tags, and a purge matches them exactly, case
+  included.
+- **Pages Router pages** have no Next.js tags, so they get `_N_T_<pathname>`
+  (`_N_T_/` and `_N_T_/index` for the home page), on the page and on its
+  `/_next/data` JSON, including a `redirect` or `notFound` from
+  `getStaticProps`.
+- **Responses Next.js did not serve from its response cache** (no
+  `x-nextjs-cache` header), such as a route handler, API route or
+  `getServerSideProps` page that sets its own `s-maxage`, have no cache entry
+  and so no tags. They get tags from up to three places, spelled as
+  `revalidatePath()` spells them, without `basePath`:
+  - **The URL the visitor requested:** `_N_T_/layout`, a layout tag for each
+    path segment, `_N_T_<pathname>` and `_N_T_<pathname>/page`. A `/_next/data`
+    JSON route gets its page's tags. The CDN caches the response under this URL.
+  - **The App Router route file that served it**, as Next.js derives them for
+    its own cache entries: a layout tag for each segment of the file's path, and
+    its `/page` or `/route` tag, such as `_N_T_/api/products/[id]/route`. A
+    Pages Router page or API route adds none, because Next.js gives Pages Router
+    routes no implicit tags.
+  - **A rewrite's destination, on Next.js 16.** A response reached through a
+    rewrite (`rewrites` in `next.config`, or middleware) also gets the URL tags
+    of the path it was rewritten to. Next.js 15 doesn't record that path, so
+    there `revalidatePath()` of a literal destination path, such as
+    `revalidatePath('/api/products/7')` for `/shop/7`, doesn't reach the
+    response; `revalidatePath()` of the visitor's URL, or of the destination's
+    dynamic route, such as `revalidatePath('/api/products/[id]', 'layout')`,
+    does.
 
-  For `/api/products/7`, served by `app/api/products/[id]/route.ts`, that is `_N_T_/layout`, `_N_T_/api/layout`, `_N_T_/api/products/layout`, `_N_T_/api/products/7/layout`, `_N_T_/api/products/7`, `_N_T_/api/products/7/page`, `_N_T_/api/products/[id]/layout` and `_N_T_/api/products/[id]/route`. So `revalidatePath('/api/products/7')`, `revalidatePath('/api/products/7', 'page')`, `revalidatePath('/api/products', 'layout')`, `revalidatePath('/api/products/[id]', 'layout')` and `revalidatePath('/', 'layout')` all purge it. The query string is not part of a tag, so one purge removes every query-string variant. The route file and the rewrite's destination come from request data Next.js keeps on the request; if it isn't there (a Next.js version that keeps it elsewhere), the handler logs a warning once per process and gives the URL's tags only.
+  For `/api/products/7`, served by `app/api/products/[id]/route.ts`, that is
+  `_N_T_/layout`, `_N_T_/api/layout`, `_N_T_/api/products/layout`,
+  `_N_T_/api/products/7/layout`, `_N_T_/api/products/7`,
+  `_N_T_/api/products/7/page`, `_N_T_/api/products/[id]/layout` and
+  `_N_T_/api/products/[id]/route`. So `revalidatePath('/api/products/7')`,
+  `revalidatePath('/api/products/7', 'page')`,
+  `revalidatePath('/api/products', 'layout')`,
+  `revalidatePath('/api/products/[id]', 'layout')` and
+  `revalidatePath('/', 'layout')` all purge it. The query string is not part of
+  a tag, so one purge removes every query-string variant. The route file and the
+  rewrite's destination come from request data Next.js keeps on the request; if
+  it isn't there (a Next.js version that keeps it elsewhere), the handler logs a
+  warning once per process and gives the URL's tags only.
 
-  `revalidateTag()` of a data tag the response read with `fetch()` doesn't reach it. The handler records the tags of page and route cache entries, not of `fetch()` results, and this response has no cache entry. Purge it with `revalidatePath()`, or have it also send that tag as a `Surrogate-Key`, for example `Surrogate-Key: products` for `revalidateTag('products')`.
+  `revalidateTag()` of a data tag the response read with `fetch()` doesn't reach
+  it. The handler records the tags of page and route cache entries, not of
+  `fetch()` results, and this response has no cache entry. Purge it with
+  `revalidatePath()`, or have it also send that tag as a `Surrogate-Key`, for
+  example `Surrogate-Key: products` for `revalidateTag('products')`.
 
-  A page served from the cache through a rewrite is not such a response: it carries its cache entry's tags, which are the destination's, so `revalidatePath()` of the destination purges it, as Next.js documents.
+  A page served from the cache through a rewrite is not such a response: it
+  carries its cache entry's tags, which are the destination's, so
+  `revalidatePath()` of the destination purges it, as Next.js documents.
 
-Requests that start before Next.js loads the cache handler get no header. To close that gap, preload the capture module:
+Requests that start before Next.js loads the cache handler get no header. To
+close that gap, preload the capture module:
 
 ```bash
 NODE_OPTIONS="--import /path/to/node_modules/@pantheon-systems/nextjs-cache-handler/dist/utils/surrogate-keys.js"
 ```
 
-With `CACHE_PURGE_MODE=keys`, a response with a positive `s-maxage` is sent as `private, no-store` when Next.js served it from its response cache and no tags were recorded for it and the app set no `Surrogate-Key` or `Cache-Tag`, a tag or key is not valid (including a path tag, for a path with a comma or space or over 256 characters), the keys were cut by the limit, or the header could not be set. Without the preload, that includes the requests in flight during a cold start. Files under `/_next/static/` and optimized images are left as they are, and so is a response with `max-age` and no `s-maxage`, which the CDN does not store and browsers still cache. A file from `public/` that `headers()` in `next.config` gives an `s-maxage` gets its path tags like any response outside the response cache.
+With `CACHE_PURGE_MODE=keys`, a response with a positive `s-maxage` is sent as
+`private, no-store` when Next.js served it from its response cache and no tags
+were recorded for it and the app set no `Surrogate-Key` or `Cache-Tag`, a tag or
+key is not valid (including a path tag, for a path with a comma or space or over
+256 characters), the keys were cut by the limit, or the header could not be set.
+Without the preload, that includes the requests in flight during a cold start.
+Files under `/_next/static/` and optimized images are left as they are, and so
+is a response with `max-age` and no `s-maxage`, which the CDN does not store and
+browsers still cache. A file from `public/` that `headers()` in `next.config`
+gives an `s-maxage` gets its path tags like any response outside the response
+cache.
 
-A response sent as `private, no-store`, cut to the limit, or with tags left out logs a JSON warning (`"severity": "WARNING"`), at most once per path per minute and 100 times a minute in all. Every 60 s each server process logs one JSON line, `nextjs-cache-handler surrogate-key metrics`, with the counts since the last one: `responsesWithKeys`, `keysPerResponse` (by bucket), `truncations`, `pathKeysAdded` (responses outside the response cache given their path tags), `noStoreOverrides` and `staleKeptOutOfCdn`. Nothing is logged when all are zero.
+A response sent as `private, no-store`, cut to the limit, or with tags left out
+logs a JSON warning (`"severity": "WARNING"`), at most once per path per minute
+and 100 times a minute in all. Every 60 s each server process logs one JSON
+line, `nextjs-cache-handler surrogate-key metrics`, with the counts since the
+last one: `responsesWithKeys`, `keysPerResponse` (by bucket), `truncations`,
+`pathKeysAdded` (responses outside the response cache given their path tags),
+`noStoreOverrides` and `staleKeptOutOfCdn`. Nothing is logged when all are zero.
 
 ## Build Invalidation
 
@@ -563,75 +715,93 @@ On each new build, the handler automatically:
 2. Invalidates the route cache (Full Route Cache)
 3. Preserves the data cache (Fetch Cache)
 
-This matches Next.js's expected behavior where route cache is invalidated on each deploy but data cache persists.
+This matches Next.js's expected behavior where route cache is invalidated on
+each deploy but data cache persists.
 
-On the GCS handler, a new build makes requests wait only for a full CDN purge and two small
-writes: the clean-up job (`route-cache-cleanup.json`, next to `build-meta.json`), then the new
-build ID in `build-meta.json`. Deleting the earlier builds' entries runs in the background, so the
-first request after a deploy is answered in normal time however large `route-cache/` is. That is
-safe because each route entry is stamped with the build that wrote it, and an entry from any other
-build is a cache miss (the build's prerender is used if there is one, otherwise the page is
-rendered again). Entries written before 0.13.4 carry no build and miss once. Fetch and image
-entries are not tied to a build and are kept across deploys.
+On the GCS handler, a new build makes requests wait only for a full CDN purge
+and two small writes: the clean-up job (`route-cache-cleanup.json`, next to
+`build-meta.json`), then the new build ID in `build-meta.json`. Deleting the
+earlier builds' entries runs in the background, so the first request after a
+deploy is answered in normal time however large `route-cache/` is. That is safe
+because each route entry is stamped with the build that wrote it, and an entry
+from any other build is a cache miss (the build's prerender is used if there is
+one, otherwise the page is rendered again). Entries written before 0.13.4 carry
+no build and miss once. Fetch and image entries are not tied to a build and are
+kept across deploys.
 
 The background delete lists `route-cache/` 1,000 objects at a time with at most
-`CACHE_INVALIDATION_DELETE_CONCURRENCY` deletes in flight, so memory stays flat. It skips entries
-written by the running build, including ones cached since the deploy, and each delete is
-conditional on the object being the version listed, so an entry rewritten in between is kept.
+`CACHE_INVALIDATION_DELETE_CONCURRENCY` deletes in flight, so memory stays flat.
+It skips entries written by the running build, including ones cached since the
+deploy, and each delete is conditional on the object being the version listed,
+so an entry rewritten in between is kept.
 
-Only one instance at a time deletes. The job object is also a lock, taken with a conditional write
-and renewed every 15 s (also between batches of deletes, so a slow page doesn't outlast it) with
-the last object name reached and the counts so far. If the holder stops, the lock lapses after
-60 s and the next instance to check resumes from that name. Instances check when they start and
-at most once a minute on route-cache reads. A newer deploy replaces the job, and an instance still
-working on the old one stops at its next renewal (within about 15 s), or before it deletes from the
-next page it lists.
-Another instance of the same build noting a failed CDN purge on the job does not stop the holder.
-On Cloud Run with request-based billing an instance gets almost no CPU between requests, so the
-delete only progresses while requests arrive, and a paused holder loses its lock the same way.
+Only one instance at a time deletes. The job object is also a lock, taken with a
+conditional write and renewed every 15 s (also between batches of deletes, so a
+slow page doesn't outlast it) with the last object name reached and the counts
+so far. If the holder stops, the lock lapses after 60 s and the next instance to
+check resumes from that name. Instances check when they start and at most once a
+minute on route-cache reads. A newer deploy replaces the job, and an instance
+still working on the old one stops at its next renewal (within about 15 s), or
+before it deletes from the next page it lists. Another instance of the same
+build noting a failed CDN purge on the job does not stop the holder. On Cloud
+Run with request-based billing an instance gets almost no CPU between requests,
+so the delete only progresses while requests arrive, and a paused holder loses
+its lock the same way.
 
-When the delete finishes, outside `CACHE_PURGE_MODE=keys`, the job lists `route-cache/` again and removes from the tags map
-(`cache/tags/tags.json`) the route keys whose entries are not the running build's; fetch keys stay.
-Each key is decided as the listing reaches its entry, the decided keys are saved in
-`route-cache-cleanup-removals.json` next to the job, then removed in one write. The new build is
-serving meanwhile, and a page it caches after its key was decided would lose the key, so once the
-removals are stored the job lists `route-cache/` again and adds back, with the tags the entry holds
-now, the keys of pages cached since, by this build or by a newer one that replaced the job. A run
-that stops before the add-back is stored leaves the saved removals, and the next run stores them
-again and adds back again. Then the job deletes the saved removals and itself, and logs a warning:
-`Route cache clean-up for build <id> finished: deleted <n> objects of earlier builds (<listed> listed, <kept> of this build kept, <changed> rewritten during the delete kept), <failed> failed, in <ms>ms over <runs> run(s)`.
-With `CACHE_BUILD_INVALIDATION=off` it logs `… finished: nothing deleted (CACHE_BUILD_INVALIDATION=off), tags map pruned, in <ms>ms over <runs> run(s)` instead, or with `tags map left as it is (keys mode)` in place of `tags map pruned` in keys mode.
-The counts cover every run that worked on the job; a run killed without releasing the lock counts
-only up to its last renewal.
+When the delete finishes, outside `CACHE_PURGE_MODE=keys`, the job lists
+`route-cache/` again and removes from the tags map (`cache/tags/tags.json`) the
+route keys whose entries are not the running build's; fetch keys stay. Each key
+is decided as the listing reaches its entry, the decided keys are saved in
+`route-cache-cleanup-removals.json` next to the job, then removed in one write.
+The new build is serving meanwhile, and a page it caches after its key was
+decided would lose the key, so once the removals are stored the job lists
+`route-cache/` again and adds back, with the tags the entry holds now, the keys
+of pages cached since, by this build or by a newer one that replaced the job. A
+run that stops before the add-back is stored leaves the saved removals, and the
+next run stores them again and adds back again. Then the job deletes the saved
+removals and itself, and logs a warning: `Route cache clean-up for build <id>
+finished: deleted <n> objects of earlier builds (<listed> listed, <kept> of this
+build kept, <changed> rewritten during the delete kept), <failed> failed, in
+<ms>ms over <runs> run(s)`. With `CACHE_BUILD_INVALIDATION=off` it logs `…
+finished: nothing deleted (CACHE_BUILD_INVALIDATION=off), tags map pruned, in
+<ms>ms over <runs> run(s)` instead, or with `tags map left as it is (keys mode)`
+in place of `tags map pruned` in keys mode. The counts cover every run that
+worked on the job; a run killed without releasing the lock counts only up to its
+last renewal.
 
-While it runs, the job logs its progress as a warning at most once every 5 minutes:
-`Route cache clean-up for build <id>: deleted <n> objects of earlier builds so far (<listed> listed, <kept> of this build kept), up to <object>, in run <run>`,
-then `… pruning the tags map, in run <run>` once the delete is done.
+While it runs, the job logs its progress as a warning at most once every 5
+minutes: `Route cache clean-up for build <id>: deleted <n> objects of earlier
+builds so far (<listed> listed, <kept> of this build kept), up to <object>, in
+run <run>`, then `… pruning the tags map, in run <run>` once the delete is done.
 
-A failed full CDN purge is logged as an error and retried by later runs of the job, which stays
-until the purge succeeds or 5 runs have tried, when it gives up with an error. The first retry
-waits 1 minute after the failed purge, and after each failed retry the next waits 1, 2, 4, then 8
-minutes, so the fifth comes about 16 minutes after the failed purge; a retry also waits for an
-instance to check the job, at most once a minute on a route-cache read.
+A failed full CDN purge is logged as an error and retried by later runs of the
+job, which stays until the purge succeeds or 5 runs have tried, when it gives up
+with an error. The first retry waits 1 minute after the failed purge, and after
+each failed retry the next waits 1, 2, 4, then 8 minutes, so the fifth comes
+about 16 minutes after the failed purge; a retry also waits for an instance to
+check the job, at most once a minute on a route-cache read.
 
-A listing that fails with throttling, a timeout, a server error or a network error is retried
-twice (after 1 s, then 2 s); deletes that fail that way are retried once per page. What still
-fails is logged with the failure counts by status (`503 x8, 403 x2`) and what to change: delete
-permission on the bucket (an error, since every deploy fails the same way until it is fixed), or
-a lower `CACHE_INVALIDATION_DELETE_CONCURRENCY` for throttling. A listing that still fails stops
-the run, which releases the lock with its progress for a later instance. Entries left behind by a
-failed delete, or written by another revision during a rollout, are not served and are deleted at
-a later deploy.
+A listing that fails with throttling, a timeout, a server error or a network
+error is retried twice (after 1 s, then 2 s); deletes that fail that way are
+retried once per page. What still fails is logged with the failure counts by
+status (`503 x8, 403 x2`) and what to change: delete permission on the bucket
+(an error, since every deploy fails the same way until it is fixed), or a lower
+`CACHE_INVALIDATION_DELETE_CONCURRENCY` for throttling. A listing that still
+fails stops the run, which releases the lock with its progress for a later
+instance. Entries left behind by a failed delete, or written by another revision
+during a rollout, are not served and are deleted at a later deploy.
 
-If the build ID can't be read (no `.next/BUILD_ID` or build manifest in the working directory),
-the process gets a generation of its own, so the check is skipped with a warning instead of deleting
-the route cache and purging the CDN on every cold start. Such a process can't tell builds apart: a deploy
-neither deletes the route cache nor purges the CDN, and it serves route entries from any build.
-Start the server from the directory that contains `.next`.
+If the build ID can't be read (no `.next/BUILD_ID` or build manifest in the
+working directory), the process gets a generation of its own, so the check is
+skipped with a warning instead of deleting the route cache and purging the CDN
+on every cold start. Such a process can't tell builds apart: a deploy neither
+deletes the route cache nor purges the CDN, and it serves route entries from any
+build. Start the server from the directory that contains `.next`.
 
 ## Debugging
 
-Enable debug logging to see detailed cache operations by setting the `CACHE_DEBUG` environment variable:
+Enable debug logging to see detailed cache operations by setting the
+`CACHE_DEBUG` environment variable:
 
 ```bash
 # Enable debug logging
@@ -704,7 +874,8 @@ When debug logging is enabled, you'll see output like:
    npm publish --access public
    ```
 
-   The `--access public` flag is required for scoped packages to be publicly accessible.
+   The `--access public` flag is required for scoped packages to be publicly
+   accessible.
 
 ### Verify Publication
 
