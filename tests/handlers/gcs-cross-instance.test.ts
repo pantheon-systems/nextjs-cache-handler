@@ -37,6 +37,8 @@ import { resetBuildPrerenderTagsForTests } from '../../src/utils/build-prerender
 import { resetSharedRevalidationsForTests } from '../../src/utils/shared-revalidations.js';
 import { resetSiteUrlConfigForTests } from '../../src/utils/site-urls.js';
 import { MERGE_WINDOW_MS } from '../../src/utils/delayed-purges.js';
+import { rememberSentKeys, resetSentKeysForTests } from '../../src/utils/surrogate-keys.js';
+import { resetPurgeModeWarningsForTests } from '../../src/edge/purge-mode.js';
 
 vi.stubGlobal('fetch', vi.fn());
 
@@ -56,6 +58,15 @@ function pathPurges(): string[] {
 
 /** The distinct paths purged, sorted. */
 const purgedPaths = () => [...new Set(pathPurges())].sort();
+
+/** Every decoded `…/cache/keys/<key>` purge sent, in order. */
+function keyPurges(): string[] {
+  return vi
+    .mocked(fetch)
+    .mock.calls.map(([url]) => String(url))
+    .filter((url) => url.includes('/cache/keys/'))
+    .map((url) => decodeURIComponent(decodeURIComponent(url.slice(url.indexOf('/cache/keys/') + 12))));
+}
 
 // CACHE_TAGS_REFRESH_INTERVAL_MS is 100 in tests (vitest.config.ts): the second
 // purge follows the stored revalidation by the interval plus an equal margin.
@@ -423,6 +434,79 @@ describe('GcsCacheHandler across instances', () => {
       expect(pathPurges()).toEqual([]);
     });
 
+    describe('by purge mode', () => {
+      afterEach(() => {
+        delete process.env.CACHE_PURGE_MODE;
+        delete process.env.CACHE_SURROGATE_KEYS;
+        resetPurgeModeWarningsForTests();
+        resetSentKeysForTests();
+        vi.restoreAllMocks();
+      });
+
+      /** Another instance revalidates `inventory` while this one serves the page; this one then learns of it. */
+      const learn = async (sentKeys: () => void) => {
+        await storePage();
+        await newHandler().get(tagsKey, { kind: 'APP_PAGE' } as any); // first read of the store
+        const at = Date.now();
+        bucket.putJson(REVALIDATIONS, { inventory: { expired: at, at } });
+        // Served before it learns of the revalidation: the CDN may have kept this copy.
+        await newHandler().get(tagsKey, { kind: 'APP_PAGE' } as any);
+        sentKeys();
+        await nextRefresh();
+        await newHandler().get(tagsKey, { kind: 'APP_PAGE' } as any);
+        await settle();
+      };
+      const setMode = (mode: string) => {
+        process.env.CACHE_PURGE_MODE = mode;
+        process.env.CACHE_SURROGATE_KEYS = 'on';
+      };
+
+      it('keys: purges a learned tag as a key when it sent a response carrying it since, and no paths', async () => {
+        setMode('keys');
+        const findAffectedKeys = vi.spyOn(GcsCacheHandler.prototype as any, 'findAffectedKeys');
+
+        await learn(() => rememberSentKeys(['inventory', 'unrelated']));
+
+        expect(keyPurges()).toEqual(['inventory']);
+        expect(pathPurges()).toEqual([]);
+        expect(findAffectedKeys).not.toHaveBeenCalled();
+      });
+
+      it('keys: purges nothing when it last sent the tag before the revalidation', async () => {
+        setMode('keys');
+
+        await learn(() => rememberSentKeys(['inventory'], Date.now() - 60_000));
+
+        expect(fetch).not.toHaveBeenCalled();
+      });
+
+      it('keys: purges nothing when it sent no response carrying the tag', async () => {
+        setMode('keys');
+
+        await learn(() => rememberSentKeys(['unrelated']));
+
+        expect(fetch).not.toHaveBeenCalled();
+      });
+
+      it('both: purges the served path and the sent key', async () => {
+        setMode('both');
+
+        await learn(() => rememberSentKeys(['inventory']));
+
+        expect(pathPurges()).toEqual(['/tags']);
+        expect(keyPurges()).toEqual(['inventory']);
+      });
+
+      it('paths: purges the served path and no key, whatever keys were sent', async () => {
+        setMode('paths');
+
+        await learn(() => rememberSentKeys(['inventory']));
+
+        expect(pathPurges()).toEqual(['/tags']);
+        expect(keyPurges()).toEqual([]);
+      });
+    });
+
     it("does not purge this instance's own revalidation a third time when it reads it back", async () => {
       await storePage();
       await newHandler().get(tagsKey, { kind: 'APP_PAGE' } as any);
@@ -468,6 +552,28 @@ describe('GcsCacheHandler across instances', () => {
       await settle();
 
       expect(purgedPaths()).toEqual([]);
+    });
+
+    it('sends no purge in keys mode, where the revalidation purged the tag as a key', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS = 'on';
+      try {
+        await newHandler().set(santiago, page(['stations:santiago']) as any, { tags: [] } as any);
+        await settle();
+        vi.mocked(fetch).mockClear();
+
+        const at = Date.now();
+        bucket.putJson(REVALIDATIONS, { 'stations:santiago': { expired: at, at } });
+        await flushGcsTagsMapping();
+        await settle();
+
+        expect(bucket.json(TAGS_MAP)).toEqual({ 'stations:santiago': [santiago] });
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        delete process.env.CACHE_PURGE_MODE;
+        delete process.env.CACHE_SURROGATE_KEYS;
+        resetPurgeModeWarningsForTests();
+      }
     });
   });
 

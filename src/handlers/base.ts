@@ -654,7 +654,7 @@ export abstract class BaseCacheHandler {
 
       // For route cache updates (ISR), trigger edge cache invalidation
       if (cacheType === 'route') {
-        this.onRouteCacheSet(cacheKey, (incrementalCacheValue as { kind?: string } | null)?.kind);
+        this.onRouteCacheSet(cacheKey, (incrementalCacheValue as { kind?: string } | null)?.kind, tags);
       }
 
       this.log.debug(`Cached ${cacheKey} in ${cacheType} cache`);
@@ -705,6 +705,11 @@ export abstract class BaseCacheHandler {
     // Published before the tags map is read: an instance flushing a key after
     // that read then sees the revalidation and purges the key itself.
     const published = await this.publishRevalidations(revalidations);
+    if (!this.needsAffectedKeys()) {
+      this.log.info(`Revalidated tags ${tagArray.join(', ')}`);
+      await this.onRevalidateComplete(tagArray, [], published);
+      return;
+    }
     const affectedKeys = await this.findAffectedKeys(tagArray);
 
     this.log.info(`Revalidated tags ${tagArray.join(', ')}; ${new Set(affectedKeys).size} cache keys affected`);
@@ -742,6 +747,14 @@ export abstract class BaseCacheHandler {
   }
 
   /**
+   * Whether onRevalidateComplete needs the cache keys of the revalidated tags. When it does not,
+   * revalidateTag skips reading the tags map and passes no keys. Default: it does.
+   */
+  protected needsAffectedKeys(): boolean {
+    return true;
+  }
+
+  /**
    * Hook called after revalidation is complete.
    * Subclasses can override to perform additional cleanup.
    */
@@ -751,10 +764,10 @@ export abstract class BaseCacheHandler {
 
   /**
    * Hook called when a route cache entry is set (ISR page update), with the
-   * entry's kind (APP_PAGE, APP_ROUTE, PAGES). Subclasses can override to
-   * perform edge cache invalidation.
+   * entry's kind (APP_PAGE, APP_ROUTE, PAGES) and its tags. Subclasses can
+   * override to perform edge cache invalidation.
    */
-  protected onRouteCacheSet(_cacheKey: string, _kind?: string): void {
+  protected onRouteCacheSet(_cacheKey: string, _kind?: string, _tags?: readonly string[]): void {
     // Default implementation does nothing
   }
 

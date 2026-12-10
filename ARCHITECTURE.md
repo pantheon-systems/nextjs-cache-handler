@@ -22,6 +22,7 @@ flowchart LR
     served["servedAt<br/>route path → last time served from cache"]
     ucmem["use cache memory entries<br/>LRU, CACHE_USE_CACHE_MEMORY_MB"]
     recent["Surrogate-Key recent keys<br/>path → keys, up to 4 MB (section 5)"]
+    sent["Surrogate-Key sent keys (both, keys modes)<br/>key → last time sent, up to 4 MB (section 3)"]
   end
   inst1 -.-> proc
 
@@ -164,10 +165,29 @@ sequenceDiagram
   P->>CDN: purge
 ```
 
+**Keys mode (`CACHE_PURGE_MODE=keys`).** The first and second purge are the key `DELETE`s alone,
+one per tag (`revalidationPurge` in `gcs.ts`). `revalidateTag` does not read `tags.json` or the
+build prerenders' tags (`needsAffectedKeys`), and builds no paths: each response the CDN stores
+carries its tags as `Surrogate-Key` (section 5), so a tag's key reaches every page it affects,
+whichever instance cached it. `revalidatePath` arrives as `_N_T_<path>` tags and is purged as those keys;
+`revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole
+site. The `tags.json` flush purge (`purgeMissedRevalidations`) is not sent: the revalidation purged
+its tags as keys, which reach the page whatever `tags.json` held, and purges them again once every
+instance has applied it. The ISR purge of an App Router entry is its `_N_T_<path>` key (section 4).
+
 When an instance learns of a revalidation made elsewhere (`SharedRevalidations.setOnLearned` →
 `purgeServedAfterRevalidation`), it purges only the paths it served from its cache since that
 revalidation, allowing 1 s of clock skew. An instance that served none of them does not send a purge, and a
 `revalidatePath('/', 'layout')` does not make every instance purge the whole site.
+
+In keys mode it purges by key instead: each revalidated tag it sent in a cacheable response's
+`Surrogate-Key` since that tag's revalidation (`lastSentWithKey`), and no paths. It does not read
+`tags.json` or record `servedAt`. `setSurrogateKey` records each key it sends (`rememberSentKeys` in
+`surrogate-keys.ts`) in `both` and `keys` modes, so pages served from the build prerenders are covered
+too. The record is limited to 4 MB of heap per process, counted as each key's length plus 80 bytes
+(measured: 73), and the least recently sent keys are forgotten first; a key forgotten before the
+instance learns of the revalidation is not purged. In `both` mode the instance sends these key purges
+as well as its path purges.
 
 Unlike the second purge, this one needs no timer. It usually starts inside the request whose cache
 read refreshed `revalidations.json`, so it has CPU, and that read does not wait for it to finish.
@@ -185,9 +205,9 @@ What each step depends on:
 | Step | Code | If it fails or is late |
 |---|---|---|
 | Store revalidation | `shared-revalidations.ts`, `revalidateTag` in `base.ts` | Retried on later reads and at `flushSharedTagsMapping()`; the second purge waits for the store (`whenStored` in `onRevalidateComplete`, `gcs.ts`). Other instances keep serving the old page until the store succeeds. |
-| Read tags map | `readTagsMapping` in `gcs.ts` | Logged; the tags, the implicit `_N_T_` paths, this process's own keys and build prerenders are still purged, but keys only other instances flushed are missed. |
-| First purge | `purgeTags` in `gcs.ts`, `clearPaths` and `clearKeys` in `edge-cache-clear.ts` | One request per path up to `CACHE_PURGE_MAX_PATHS`, one full purge above it; no retry. Started inside the request, so it has CPU; the request waits for it at most 10 s, and what is still queued then is sent when the instance next has CPU. |
-| Purge by an instance that learned of it | `shared-revalidations.ts` (`notifyLearned`), `purgeServedAfterRevalidation` in `gcs.ts` | Logged, never rejects; one request per path, no retry. Skipped for revalidations found on the instance's first read, and never covers build-prerender hits. |
+| Read tags map | `readTagsMapping` in `gcs.ts` | Logged; the tags, the implicit `_N_T_` paths, this process's own keys and build prerenders are still purged, but keys only other instances flushed are missed. Not read in keys mode. |
+| First purge | `purgeNow` in `gcs.ts`, `clearPaths` and `clearKeys` in `edge-cache-clear.ts` | One request per path up to `CACHE_PURGE_MAX_PATHS`, one full purge above it; in keys mode, one request per tag and no paths; no retry. Started inside the request, so it has CPU; the request waits for it at most 10 s, and what is still queued then is sent when the instance next has CPU. |
+| Purge by an instance that learned of it | `shared-revalidations.ts` (`notifyLearned`), `purgeServedAfterRevalidation` in `gcs.ts` | Logged, never rejects; one request per path, no retry. Skipped for revalidations found on the instance's first read, and never covers build-prerender hits. In keys mode, one request per tag it sent since, build-prerender hits included. |
 | Second purge | `onRevalidateComplete` in `gcs.ts`, `delayed-purges.ts` | On a timer: with request-based CPU it fires at the instance's next request; lost if the process stops first, unless the app calls `flushSharedTagsMapping()` (needs `NEXT_MANUAL_SIG_HANDLE`). |
 
 Pages Router entries carry no tags (Next writes `x-next-cache-tags` only for App Router
@@ -229,12 +249,13 @@ flowchart TB
     t7["Public API: clearEdgeCachePaths(),<br/>clearEdgeCache(), index.ts"]
   end
 
-  t1 -- "first purge, awaited" --> keysPaths["clearKeys(tags) + clearPaths(paths)<br/>or nukeCache()"]
+  t1 -- "first purge, awaited" --> keysPaths["clearKeys(tags) + clearPaths(paths)<br/>or nukeCache()<br/>(keys mode: clearKeys(tags) alone)"]
   t1 -- "second purge, timer" --> dp[DelayedPurges]
-  t3 -- "background" --> paths1["clearPaths(paths)"]
+  t3 -- "background, not in keys mode" --> paths1["clearPaths(paths)"]
   t3 -- "re-purge, timer" --> dp
   dp --> keysPaths
   t2 -- "background" --> paths1
+  t2 -- "both / keys mode, App Router entry: background, its _N_T_ path tag" --> keysPaths
   t4 -- "awaited before serving; retried by the background clean-up (up to 5 runs, about 1, 2, 4, 8 and 16 min after the failure) if it fails" --> nuke["nukeCache()"]
   t5 -- "awaited before serving" --> nuke
   t6 -- "background" --> nuke
@@ -242,6 +263,7 @@ flowchart TB
   t7 -- "clearEdgeCache()" --> nuke
   keysPaths -- "nukeCache() (full purges)" --> one
   t8 -- "background, only paths this process served" --> paths1
+  t8 -- "both / keys mode: background, only tags this process sent" --> keysPaths
 
   keysPaths --> fan["One DELETE per path / key,<br/>5 s timeout each, no retry"]
   paths1 --> fan
@@ -333,7 +355,7 @@ timeout and was the longest wait before there was a queue. The purge stays queue
 
 | Caller | Waits |
 |---|---|
-| First purge of a revalidation (`purgeTags`) | 10 s. Not at all when a pause has at least 10 s left (`EdgeCacheClear.revalidationWaitMs`): nothing would be sent before it stopped waiting, and a CMS that retries on timeout would add to the load. Through a shorter pause it waits, so the purge goes out while the request is being served and the instance has CPU |
+| First purge of a revalidation (`purgeNow`) | 10 s. Not at all when a pause has at least 10 s left (`EdgeCacheClear.revalidationWaitMs`): nothing would be sent before it stopped waiting, and a CMS that retries on timeout would add to the load. Through a shorter pause it waits, so the purge goes out while the request is being served and the instance has CPU |
 | Full purge of a new build, before serving (both handlers) | 10 s, and only for the answer to the first request (`nukeCacheWithFirstAnswer()`), as before the queue. A refused purge is sent again in the background |
 | Background clean-up's full purge | 10 s. It holds a lock while it waits |
 | Shutdown flush of second purges | Until the deadline `flushSharedTagsMapping()` was given; warns if they are not all answered by then |
@@ -367,6 +389,13 @@ Path requests per ISR regeneration (`onRouteCacheSet` in `gcs.ts`), one `DELETE`
 
 Without the data route, client-side navigation keeps getting the old props. Without the
 unprefixed URL, the default locale's public URL keeps serving the old page.
+
+In `both` and `keys` modes, an App Router page or route handler is also purged by key: the tag
+Next gives every response for its URL, `_N_T_<path>` spelled as Next spells it (non-ASCII runs
+percent-encoded; `_N_T_/` and `_N_T_/index` for the home page). That covers the page's RSC and
+prefetch variants, which share the tag. The key is sent only if the stored entry carries it; keys
+mode then sends no path. An entry without the tag is purged by path, as in `paths` mode. A Pages
+Router page is purged by path in every mode.
 
 Each path is named the way the CDN keys it: decoded (a cache key for `/what%3F` is purged
 as `/what?`) and with the trailing slash Next serves. `clearEdgeCachePaths()` applies the
@@ -453,8 +482,10 @@ most 2,048 characters, is remembered: requests for paths that do not exist, and 
 push real pages out. A path's entry is updated at each `writeHead` and when the response finishes, so
 tags recorded after the headers were sent serve the next request.
 
-**Keys mode (`CACHE_PURGE_MODE=keys`).** For sites that rely on key purges alone (SITE-6376). It does
-not change which purges are sent. A response with a positive `s-maxage` is sent as
+**Keys mode (`CACHE_PURGE_MODE=keys`).** For sites that rely on key purges alone. It does
+not change which purges are sent. `resolvePurgeMode()` reads the setting: `paths` (the default) and `both`
+send the same purges, and `keys` without `CACHE_SURROGATE_KEYS=on` becomes `both`, with a warning, because
+no response would carry its tags for a key purge to match. A response with a positive `s-maxage` is sent as
 `private, no-store` when its keys would not cover it:
 
 | Reason | Where |
@@ -541,14 +572,14 @@ is unique, so it would otherwise never hit).
 
 | Gap | Effect | Where it is tracked |
 |---|---|---|
-| Second and background purges run on timers | Late under request-based CPU; lost on shutdown without `flushSharedTagsMapping()`. Even with it, a second purge whose revalidation is stored only during the flush is sent only if the purge flush has not yet taken its batch; otherwise it stays on the unref'd timer and is lost. A `tags.json`-flush purge (`purgeMissedRevalidations`) that is already due is started but not awaited. The purge each instance sends when it learns of a revalidation covers most of this | README "Revalidations across processes" |
+| Second and background purges run on timers | Late under request-based CPU; lost on shutdown without `flushSharedTagsMapping()`. Even with it, a second purge whose revalidation is stored only during the flush is sent only if the purge flush has not yet taken its batch; otherwise it stays on the unref'd timer and is lost. A `tags.json`-flush purge (`purgeMissedRevalidations`; not sent in keys mode) that is already due is started but not awaited. The purge each instance sends when it learns of a revalidation covers most of this | README "Revalidations across processes" |
 | Revalidation first seen on an instance's first read of `revalidations.json` | That instance sends no purge for pages it served before, or while, its first read was in flight (`get()` serves after 2 s without waiting for the read to finish). Only the second purge covers them | – |
-| Build-prerender hits are not recorded in `servedAt` | `onServed` runs only on the GCS-hit path of `get()` in `base.ts`, not when it returns a build prerender. An instance that serves an old prerendered page before it learns of the revalidation skips that page in its own purge, and only the timer-based second purge covers it | – |
+| Build-prerender hits are not recorded in `servedAt` | `onServed` runs only on the GCS-hit path of `get()` in `base.ts`, not when it returns a build prerender. An instance that serves an old prerendered page before it learns of the revalidation skips that page in its own purge, and only the timer-based second purge covers it. Not in keys mode, where that purge is by the keys the instance sent, build-prerender hits included | – |
 | `use cache` tag reload is background | A tag revalidated on another instance can be missed by this instance's `use cache` reads for up to about one refresh interval plus the reload's GCS round trip (see below) | README `CACHE_TAGS_REFRESH_INTERVAL_MS` |
 | GCS stall longer than the second-purge delay | An instance still serving without the revalidation can re-cache the old page after the last purge | – |
 | Route-cache delete fails part-way | Deletes that still fail after their retry are counted and logged when the job finishes (counts by status, the fix); the next deploy deletes them. A listing that still fails releases the lock with the cursor, and a later instance resumes. Objects left over are never served, since their generation stamp differs, but take up storage meanwhile; with a permission problem every deploy fails the same way | – |
-| Route keys added back after the prune | An entry that can't be read when its key is added back is logged as a warning, and a later run does not retry it. Until that page is cached again, revalidating its tags does not purge it from the CDN. An add-back that is not stored stops the run, and the next run retries it from the saved removals | – |
-| Route keys missing during the prune | The prune runs while the new build serves. A key whose page the new build cached after its removal was decided is out of `tags.json` from when the removals are stored until the add-back listing of `route-cache/` reaches it and is flushed, which with a large bucket or throttled CPU can take minutes. Revalidating its tags meanwhile purges the tags as CDN keys but not that page's path | – |
+| Route keys added back after the prune | An entry that can't be read when its key is added back is logged as a warning, and a later run does not retry it. Until that page is cached again, revalidating its tags does not purge it from the CDN, except in keys mode, whose key purges reach it. An add-back that is not stored stops the run, and the next run retries it from the saved removals | – |
+| Route keys missing during the prune | The prune runs while the new build serves. A key whose page the new build cached after its removal was decided is out of `tags.json` from when the removals are stored until the add-back listing of `route-cache/` reaches it and is flushed, which with a large bucket or throttled CPU can take minutes. Revalidating its tags meanwhile purges the tags as CDN keys but not that page's path; in keys mode the keys are all that is purged, and they reach the page | – |
 | Prune holder replaced mid-prune | A holder that stalls past the 60 s lock while writing its removals can store them after the new holder added keys back. It adds back itself before stopping; if that listing fails or the process stops first, those pages lose their keys until cached again | – |
 | Background delete under request-based CPU | Cloud Run throttles CPU between requests, so the delete only moves forward while requests arrive. On a site that scales to zero the job waits for the next request; old objects take up storage meanwhile, but are not served | – |
 | Clean-up totals after a crash | A run that stops without releasing the lock (process killed) loses the counts since its last renewal, about 15 s of work, so the final totals undercount deletes | – |
@@ -556,16 +587,16 @@ is unique, so it would otherwise never hit).
 | `build-meta.json` write fails | The check is retried by the next handler, so each request purges the CDN again (the job already exists, so the delete is not started again) until a write succeeds. The clean-up then starts only from route-cache reads, at most once a minute | – |
 | Two revisions serving at once | Cold starts on either revision replace the clean-up job and fully purge in turn, so each deletes the other's entries and the CDN can cache old instances' pages after the new revision's purge (section 6) | – |
 | GCS read and write failures | A failed read is a silent miss, so the page is served from its build prerender if it has one, and re-rendered otherwise. A failed write is logged, but `set()` still records the tags and sends the ISR purge for an entry that was not stored | – |
-| Pending `tags.json` additions dropped | After 10 minutes of failed flushes, or at shutdown without `flushSharedTagsMapping()`, the keys are dropped and later revalidations of their tags don't purge those pages | README "How the mapping is written to GCS" |
-| `tags.json` loses route keys only at a deploy | Within one build, every URL cached adds keys (including junk URLs and case variants), so the object grows until the next deploy, and every revalidation downloads all of it | – |
+| Pending `tags.json` additions dropped | After 10 minutes of failed flushes, or at shutdown without `flushSharedTagsMapping()`, the keys are dropped and later revalidations of their tags don't purge those pages, except in keys mode, whose key purges reach them | README "How the mapping is written to GCS" |
+| `tags.json` loses route keys only at a deploy | Within one build, every URL cached adds keys (including junk URLs and case variants), so the object grows until the next deploy, and every revalidation downloads all of it. In keys mode revalidations do not read it, but it still grows | – |
 | Build ID unreadable (`fallback-*`) | The route handler skips the build check (warning on every start): a deploy neither deletes nor purges for it, and it serves route entries from any generation. The `use cache` handler has no such skip: it purges the whole CDN and rewrites `_build-meta.json` on every start and `getUseCacheStats()` call, and other processes delete its entries when they read them | – |
 | `revalidations.json`, `use-cache/_tags.json` keep growing | `revalidations.json` is pruned only at a deploy, and never when the previous build recorded no `builtAt`, or recorded a 1980 `builtAt` (0.14.0 or earlier on an image whose file times were reset). `_tags.json` and each process's tag timestamps are never pruned. Old-generation `use cache` objects are deleted only when read | README "How long revalidations are kept" (revalidations.json only) |
 | `use cache` tag write fails | `updateTags()` still resolves. The retry runs on an unref'd timer that `flushSharedTagsMapping()` does not flush, so it can be late or lost | – |
 | A refused path or key purge is not sent again | After a 429 or 5xx, or a timeout, the page stays in the CDN until it expires or is purged again. Only a full purge is sent again (section 4, the purge queue) | – |
-| A purge over `CACHE_PURGE_MAX_PATHS` clears the whole CDN cache | A tag on more than 200 pages purges every page of the site, tagged or not, and the origin serves them until the CDN refills. Raise the limit to purge by path | README "Limits on purge requests" |
-| Learned-revalidation purge limits | Needs `OUTBOUND_PROXY_ENDPOINT` (no `servedAt` otherwise) and forgets paths past the 5000 most recent. For `revalidatePath('/', 'layout')` it sends one `DELETE` per remembered path, or one full purge when there are more than `CACHE_PURGE_MAX_PATHS` | – |
+| A purge over `CACHE_PURGE_MAX_PATHS` clears the whole CDN cache | A tag on more than 200 pages purges every page of the site, tagged or not, and the origin serves them until the CDN refills. Raise the limit to purge by path. Keys mode sends revalidations no paths, so this does not apply to them | README "Limits on purge requests" |
+| Learned-revalidation purge limits | Needs `OUTBOUND_PROXY_ENDPOINT` (no `servedAt` otherwise) and forgets paths past the 5000 most recent. For `revalidatePath('/', 'layout')` it sends one `DELETE` per remembered path, or one full purge when there are more than `CACHE_PURGE_MAX_PATHS`. In keys mode it remembers sent keys instead, within 4 MB of heap, least recently sent forgotten first, and `revalidatePath('/', 'layout')` is one `DELETE` of `_N_T_/layout` | – |
 | `clearSharedCache()` | Purges the CDN only if it deleted entries. It deletes `tags.json` while the static-route entries it keeps stay, so revalidations no longer find them. It leaves `use-cache/` and `revalidations.json` | – |
-| Keys mode stops CDN caching of untagged server responses | `getServerSideProps`, dynamic route handlers and API routes that set `s-maxage` have no cache entry and no tags, so keys mode sends them as `private, no-store` unless the app sets a `Surrogate-Key` or `Cache-Tag` on them | README "Cache tags as Surrogate-Key", SITE-6376 |
+| Keys mode stops CDN caching of untagged server responses | `getServerSideProps`, dynamic route handlers and API routes that set `s-maxage` have no cache entry and no tags, so keys mode sends them as `private, no-store` unless the app sets a `Surrogate-Key` or `Cache-Tag` on them | README "Cache tags as Surrogate-Key" |
 
 More on the `use cache` gap. A read on this instance can return outdated data when all of these hold:
 

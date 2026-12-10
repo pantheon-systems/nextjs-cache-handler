@@ -18,6 +18,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import diagnosticsChannel from 'node:diagnostics_channel';
 import { ServerResponse } from 'node:http';
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
+import { resolvePurgeMode } from '../edge/purge-mode.js';
 import { createLogger } from './logger.js';
 
 const log = createLogger('SurrogateKeys');
@@ -34,6 +35,13 @@ const RECENT_MAX_BYTES = 4 * 1024 * 1024;
 const ENTRY_OVERHEAD_BYTES = 350;
 /** ...and for each key beyond its characters (string header, array slot). */
 const KEY_OVERHEAD_BYTES = 48;
+/**
+ * Heap the key → last-sent-time map may use per process, for purges of revalidations made by other
+ * processes: about 38,000 keys of 30 characters.
+ */
+const SENT_KEYS_MAX_BYTES = 4 * 1024 * 1024;
+/** V8 heap measured for one entry of that map beyond its key's characters (73 bytes), rounded up. */
+const SENT_KEY_OVERHEAD_BYTES = 80;
 /** Longest path whose keys are remembered; a longer path is a map key of many KB for one rare URL. */
 const MAX_REMEMBERED_PATH_LENGTH = 2048;
 /** Longest tag kept; Next.js's own limit for a tag (NEXT_CACHE_TAG_MAX_LENGTH). */
@@ -89,6 +97,10 @@ interface CaptureState {
   recent: Map<string, CapturedKeys>;
   /** Heap the entries of `recent` use, as heapEstimate counts it. */
   recentBytes: number;
+  /** When this process last sent a CDN-cacheable response carrying each key, least recently sent first. */
+  sent: Map<string, number>;
+  /** Heap the entries of `sent` use, by SENT_KEY_OVERHEAD_BYTES. */
+  sentBytes: number;
   subscriber: ((message: unknown) => void) | null;
   metrics: SurrogateKeyMetrics;
   metricsTimer: NodeJS.Timeout | null;
@@ -112,6 +124,8 @@ function getState(): CaptureState {
     storage: new AsyncLocalStorage<RequestTags>(),
     recent: new Map(),
     recentBytes: 0,
+    sent: new Map(),
+    sentBytes: 0,
     subscriber: null,
     metrics: emptyMetrics(),
     metricsTimer: null,
@@ -135,9 +149,48 @@ export function resolveSurrogateKeysMax(raw: string | undefined = process.env.CA
     : DEFAULT_SURROGATE_KEYS_MAX;
 }
 
-/** Purging by key alone (SITE-6376): a cacheable response the keys can't reach must not be stored. */
+/** Purging by key alone: a cacheable response the keys can't reach must not be stored. */
 function isKeysOnlyPurge(): boolean {
-  return process.env.CACHE_PURGE_MODE === 'keys';
+  return resolvePurgeMode() === 'keys';
+}
+
+/**
+ * Remembers that a response the CDN may store went out carrying `keys` at `at`, so a revalidation this
+ * process learns of later is purged by key only where it sent one. Called for each such response in the
+ * `both` and `keys` purge modes. The least recently sent keys are forgotten first.
+ * @internal
+ */
+export function rememberSentKeys(keys: readonly string[], at: number = Date.now()): void {
+  const state = getState();
+  // A copy of an older version of this package may have created the state without these.
+  state.sent ??= new Map();
+  state.sentBytes ??= 0;
+  for (const key of keys) {
+    // Moved to the end, so the map stays in order of last send.
+    if (!state.sent.delete(key)) {
+      state.sentBytes += key.length + SENT_KEY_OVERHEAD_BYTES;
+    }
+    state.sent.set(key, at);
+  }
+  for (const oldest of state.sent.keys()) {
+    if (state.sentBytes <= SENT_KEYS_MAX_BYTES) {
+      break;
+    }
+    state.sent.delete(oldest);
+    state.sentBytes -= oldest.length + SENT_KEY_OVERHEAD_BYTES;
+  }
+}
+
+/** @internal Test hook: forgets the keys remembered as sent. */
+export function resetSentKeysForTests(): void {
+  const state = getState();
+  state.sent?.clear();
+  state.sentBytes = 0;
+}
+
+/** When this process last sent a CDN-cacheable response carrying `key`, if it still remembers. */
+export function lastSentWithKey(key: string): number | undefined {
+  return getState().sent?.get(key);
 }
 
 /** Counts since the last summary line. */
@@ -468,6 +521,9 @@ function setSurrogateKey(
     // Also in writeHead's own headers, which Node applies after setHeader.
     replaceHeader(response, args, HEADER, keys.join(' '));
     countKeys(keys.length);
+    if (resolvePurgeMode() !== 'paths') {
+      rememberSentKeys(keys);
+    }
     log.debug(`${pathname}: ${HEADER} with ${keys.length} keys`);
   }
 }
@@ -655,6 +711,8 @@ export function uninstallSurrogateKeyCapture(): void {
   }
   state.recent.clear();
   state.recentBytes = 0;
+  state.sent.clear();
+  state.sentBytes = 0;
   state.metrics = emptyMetrics();
   state.warned = { since: 0, paths: new Set() };
 }
