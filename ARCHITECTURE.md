@@ -487,14 +487,27 @@ tags recorded after the headers were sent serve the next request.
 **Responses outside the response cache.** A response with no recorded tags and no `x-nextjs-cache`
 header never went through Next's response cache (a route handler, API route or `getServerSideProps`
 page that set its own `s-maxage`, or a `public/` file given one by `headers()`), so it can have no
-Next tags. `pathTags()` gives it the tags `getDerivedTags` in `next/dist/server/lib/implicit-tags.js`
-gives an App Router response, built from the URL: `_N_T_/layout`, `_N_T_<prefix>/layout` for each
-path prefix including the whole path, and `_N_T_<path>` (`_N_T_/` and `_N_T_/index` for the home
-page), spelled as `revalidatePath()` spells them. `revalidationPath()` first removes `basePath` and
-turns `/_next/data/<buildId>/<page>.json` into the page's path; Next removes both from the request URL
-in some code paths and not others, so either form is accepted. These tags are added to the app's own
-keys, are not remembered in `recent` (they come from the path each time), and are counted in
-`pathKeysAdded`. A response that has `x-nextjs-cache` but no recorded tags (a shared render whose
+Next tags. `untaggedResponseTags()` gives it three sets, spelled as `revalidatePath()` spells them:
+- `pathTags()` of the URL: the tags `getDerivedTags` in `next/dist/server/lib/implicit-tags.js` gives an
+  App Router response, built from the URL (`_N_T_/layout`, `_N_T_<prefix>/layout` for each path prefix
+  including the whole path, and `_N_T_<path>`; `_N_T_/` and `_N_T_/index` for the home page), plus
+  `_N_T_<path>/page`, which Next does not give a URL but `revalidatePath(path, 'page')` sends, and which
+  paths mode reached by purging the path.
+- `routeFileTags()` of `match.definition.page` from Next's request metadata
+  (`Symbol.for('NextInternalRequestMeta')` on the Node request): `getDerivedTags` of the App Router route
+  file, such as `/api/products/[id]/route`, so `revalidatePath()` of a dynamic route reaches the response.
+  A Pages Router page (no `/page` or `/route` suffix) gets none, as in Next.
+- `pathTags()` of `rewrittenPathname` from the same metadata, which Next 16 sets after a rewrite in
+  `next.config` or middleware and Next 15 does not.
+
+When the request has no metadata, a warning is logged once per process and only the URL's tags are
+given. `revalidationPath()` first removes `basePath` and turns `/_next/data/<buildId>/<page>.json` into
+the page's path; Next removes both from the request URL in some code paths and not others, so either
+form is accepted. These tags are added to the app's own keys, are not remembered in `recent` (they come
+from the request each time), and are counted in `pathKeysAdded`. In the `sent` map, each URL of a route
+adds its own 3 keys (its layout, path and `/page` tags, about 315 bytes for `/api/products/57`) and
+shares the rest, so the 4 MB map holds the keys of about 13,000 such URLs before it forgets the least
+recently sent. A response that has `x-nextjs-cache` but no recorded tags (a shared render whose
 `recent` entry is gone, or Next 15 recording tags only after the headers went out) may have data
 tags, so it gets no path tags and keys mode sends it as `private, no-store`.
 

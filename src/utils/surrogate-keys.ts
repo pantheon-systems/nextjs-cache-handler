@@ -124,6 +124,8 @@ interface CaptureState {
   originalWriteHead: ServerResponse['writeHead'] | null;
   /** Paths warned about in the current interval, and when the interval started. */
   warned: { since: number; paths: Set<string> };
+  /** Whether a response without Next's request metadata has been warned about. */
+  warnedNoRequestMeta?: boolean;
 }
 
 // Next can load this package more than once (cacheHandler, cacheHandlers, bundled copies):
@@ -198,6 +200,12 @@ export function resetSentKeysForTests(): void {
   const state = getState();
   state.sent?.clear();
   state.sentBytes = 0;
+}
+
+/** @internal Test hook: how many keys are remembered as sent, and the heap they are counted at. */
+export function sentKeysSizeForTests(): { keys: number; bytes: number } {
+  const state = getState();
+  return { keys: state.sent?.size ?? 0, bytes: state.sentBytes ?? 0 };
 }
 
 /** When this process last sent a CDN-cacheable response carrying `key`, if it still remembers. */
@@ -297,17 +305,18 @@ export function pagesRouterTags(pagePath: string): string[] {
 }
 
 /**
- * The tags Next gives an App Router response for its URL (getDerivedTags in next/dist/server/lib/implicit-tags.js),
- * for a response that carries no Next tags: `_N_T_/layout`, a layout tag for each path segment, and `_N_T_<path>`
- * spelled as revalidatePath spells it. revalidatePath(path), and revalidatePath(prefix, 'layout') for the path
- * or any prefix of it, then reach the response. A route's `/page` or `/route` tag, and the layout tags of its
- * dynamic segments (`/blog/[slug]/layout`), are not derived: only the URL is known here.
+ * Keys for a URL, for a response that carries no Next tags: the tags Next gives an App Router response for its
+ * URL (getDerivedTags in next/dist/server/lib/implicit-tags.js), which are `_N_T_/layout`, a layout tag for each
+ * path segment and `_N_T_<path>`, plus `_N_T_<path>/page`. revalidatePath(path), revalidatePath(path, 'page'),
+ * and revalidatePath(prefix, 'layout') for the path or any prefix of it then reach the response. Next does not
+ * give a URL a `/page` tag; it is added so revalidatePath(path, 'page') reaches the response, as it did in
+ * paths mode. Tags spelled with a dynamic segment (`/blog/[slug]/page`) come from routeFileTags.
  */
 export function pathTags(pathname: string): string[] {
   const path = encodeHeaderSafe(safeDecode(pathname).replace(/\/+$/, '')) || '/';
   const tags = [`${IMPLICIT_TAG_PREFIX}/layout`];
   if (path === '/' || path === '/index') {
-    return [...tags, `${IMPLICIT_TAG_PREFIX}/`, `${IMPLICIT_TAG_PREFIX}/index`];
+    return [...tags, `${IMPLICIT_TAG_PREFIX}/`, `${IMPLICIT_TAG_PREFIX}/index`, `${IMPLICIT_TAG_PREFIX}/page`];
   }
   for (let end = path.indexOf('/', 1); ; end = path.indexOf('/', end + 1)) {
     const prefix = end === -1 ? path : path.slice(0, end);
@@ -316,8 +325,92 @@ export function pathTags(pathname: string): string[] {
       break;
     }
   }
-  tags.push(`${IMPLICIT_TAG_PREFIX}${path}`);
+  tags.push(`${IMPLICIT_TAG_PREFIX}${path}`, `${IMPLICIT_TAG_PREFIX}${path}/page`);
   return tags;
+}
+
+/**
+ * The tags Next derives from an App Router route file (`/blog/[slug]/page`, `/api/items/[id]/route`): `_N_T_/layout`,
+ * a layout tag for each segment of the file's path, and the file's own `/page` or `/route` tag, as getDerivedTags
+ * in next/dist/server/lib/implicit-tags.js spells them. revalidatePath('/blog/[slug]', 'page') and
+ * revalidatePath('/blog/[slug]', 'layout') then reach the response. A Pages Router page gets none: Next gives
+ * Pages Router pages no implicit tags.
+ */
+export function routeFileTags(page: string): string[] {
+  if (!page.startsWith('/') || !(page.endsWith('/page') || page.endsWith('/route'))) {
+    return [];
+  }
+  const tags = [`${IMPLICIT_TAG_PREFIX}/layout`];
+  for (let end = page.indexOf('/', 1); ; end = page.indexOf('/', end + 1)) {
+    const prefix = end === -1 ? page : page.slice(0, end);
+    const tag = prefix.endsWith('/page') || prefix.endsWith('/route') ? prefix : `${prefix}/layout`;
+    tags.push(encodeHeaderSafe(`${IMPLICIT_TAG_PREFIX}${tag}`));
+    if (end === -1) {
+      break;
+    }
+  }
+  return tags;
+}
+
+/** The property Next keeps its request metadata in, on the Node request (NEXT_REQUEST_META in next/dist/server/request-meta.js). */
+const NEXT_REQUEST_META = Symbol.for('NextInternalRequestMeta');
+
+interface NextRequestMeta {
+  /** The route that served the request: `match.definition.page` is its file path, such as `/blog/[slug]/page`. */
+  match?: { definition?: { page?: unknown } };
+  /** The path a rewrite sent the request to (Next 16; Next 15 does not record it). */
+  rewrittenPathname?: unknown;
+}
+
+/**
+ * The route file that served the request and, after a rewrite, the path it was rewritten to, from Next's
+ * request metadata. Undefined when the request has no metadata: not served by Next, or a Next version that
+ * keeps it elsewhere.
+ */
+function nextRouteOf(request: IncomingMessage): { page?: string; rewrittenPathname?: string } | undefined {
+  const meta = (request as unknown as Record<symbol, NextRequestMeta | undefined>)[NEXT_REQUEST_META];
+  if (!meta || typeof meta !== 'object') {
+    return undefined;
+  }
+  const page = meta.match?.definition?.page;
+  const rewritten = meta.rewrittenPathname;
+  return {
+    page: typeof page === 'string' ? page : undefined,
+    rewrittenPathname: typeof rewritten === 'string' && rewritten.startsWith('/') ? rewritten : undefined,
+  };
+}
+
+/**
+ * Keys for a response with no Next tags: those of the URL the visitor requested, those of the path a rewrite
+ * sent it to (Next 16), and those of the App Router route file that served it.
+ */
+function untaggedResponseTags(request: IncomingMessage, pathname: string): string[] {
+  const tags = pathTags(revalidationPath(pathname));
+  const route = nextRouteOf(request);
+  if (!route) {
+    warnNoRequestMeta(pathname);
+    return tags;
+  }
+  if (route.rewrittenPathname) {
+    tags.push(...pathTags(revalidationPath(route.rewrittenPathname)));
+  }
+  if (route.page) {
+    tags.push(...routeFileTags(route.page));
+  }
+  return tags;
+}
+
+/** Warns once per process: without Next's request metadata, only the URL's keys are given. */
+function warnNoRequestMeta(pathname: string): void {
+  const state = getState();
+  if (state.warnedNoRequestMeta) {
+    return;
+  }
+  state.warnedNoRequestMeta = true;
+  log.warn(
+    `${pathname}: Next.js request metadata not found, so responses without Next tags get only the keys of their URL, ` +
+      `not those of their route file or rewrite destination: revalidatePath() of a dynamic route does not reach them`
+  );
 }
 
 function safeDecode(value: string): string {
@@ -571,13 +664,14 @@ function setSurrogateKey(
   // The app's own keys make a response purgeable as much as captured tags do, on any route.
   const appKeys = appSurrogateKeys(response, args);
   // Not from Next's response cache (no x-nextjs-cache), such as a route handler, API route or getServerSideProps
-  // page that set its own s-maxage: it has no Next tags, so it gets the path and layout keys Next would give it,
-  // and revalidatePath() of its path or of a layout above it purges it. A response from the cache with no tags
-  // recorded here (a shared render, or Next 15 recording tags after the headers) may have data tags, so it does not.
+  // page that set its own s-maxage: it has no Next tags, so it gets the keys Next would give it for its URL, its
+  // rewrite destination and its route file, and revalidatePath() of any of them purges it. A response from the
+  // cache with no tags recorded here (a shared render, or Next 15 recording tags after the headers) may have data
+  // tags, so it does not.
   const untagged = !captured?.keys.length && !captured?.dropped;
   const derived =
     untagged && !fromResponseCache(response, args) && !hasNoTagsByDesign(pathname)
-      ? pathTags(revalidationPath(pathname))
+      ? untaggedResponseTags(request, pathname)
       : [];
   if (derived.length > 0) {
     getState().metrics.pathKeysAdded++;
@@ -805,6 +899,7 @@ export function uninstallSurrogateKeyCapture(): void {
   state.sentBytes = 0;
   state.metrics = emptyMetrics();
   state.warned = { since: 0, paths: new Set() };
+  state.warnedNoRequestMeta = false;
 }
 
 installSurrogateKeyCapture();
