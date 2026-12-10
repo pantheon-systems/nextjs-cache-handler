@@ -24,7 +24,7 @@ const NOTHING_TO_STORE: UseCacheEntry = {
 /**
  * Where `use cache` entries live during `next build`: Next's in-memory default
  * handler, per process. Prerendering relies on reading back what it just set,
- * and nothing here reaches the shared store the runtime reads.
+ * and entries set here never reach the shared store the runtime reads.
  */
 export function getBuildStore(): BuildStore {
   if (!store) {

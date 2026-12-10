@@ -86,7 +86,7 @@ flowchart LR
   expiring a GCS entry does not remove the CDN copy made from it. With
   `CACHE_SURROGATE_KEYS=on` the copy carries the entry's tags as keys, so a
   revalidation's key purge removes it; with the switch off, only a path or full
-  purge does.
+  purge removes it.
 - `revalidations.json`, the two build metadata objects and
   `use-cache/_tags.json` are read and written through the interfaces in
   `src/stores/types.ts` (`RevalidationStore`, `BuildMetaStore`,
@@ -201,7 +201,7 @@ instance has applied it. The ISR purge of an App Router entry is its
 
 When an instance learns of a revalidation made elsewhere
 (`SharedRevalidations.setOnLearned` → `purgeServedAfterRevalidation`), it purges
-only the paths it served from its cache since that revalidation, allowing 1 s of
+only the paths it served from its cache since that revalidation, allowing 1s of
 clock skew. An instance that served none of them does not send a purge, and a
 `revalidatePath('/', 'layout')` does not make every instance purge the whole
 site.
@@ -218,13 +218,14 @@ learns of the revalidation is not purged. In `both` mode the instance sends
 these key purges as well as its path purges.
 
 Unlike the second purge, this one needs no timer. It usually starts inside the
-request whose cache read refreshed `revalidations.json`, so it has CPU, and that
-read does not wait for it to finish. It can also start from this instance's own
+request whose cache read refreshed `revalidations.json`, so it has CPU, and the
+cache read does not wait for it to finish. It can also start from this
+instance's own
 `revalidations.json` write, or from a `tags.json` flush that runs on the
 buffer's timer. Revalidations that were already stored when an instance's first
 read of the object finishes are skipped. That read usually completes before the
 instance serves anything, but not always: `get()` stops waiting after
-`REFRESH_WAIT_MS` (2 s) and serves with what it has, and the read keeps going.
+`REFRESH_WAIT_MS` (2s) and serves with what it has, and the read keeps going.
 Pages served while it was in flight are skipped too. Pages served from the build
 prerenders in `.next/server` are never in `servedAt`, so this purge misses them
 as well. Section 7 lists both gaps.
@@ -235,7 +236,7 @@ What each step depends on:
 |---|---|---|
 | Store revalidation | `shared-revalidations.ts`, `revalidateTag` in `base.ts` | Retried on later reads and at `flushSharedTagsMapping()`; the second purge waits for the store (`whenStored` in `onRevalidateComplete`, `gcs.ts`). Other instances keep serving the old page until the store succeeds. |
 | Read tags map | `readTagsMapping` in `gcs.ts` | Logged; the tags, the implicit `_N_T_` paths, this process's own keys and build prerenders are still purged, but keys only other instances flushed are missed. Not read in keys mode. |
-| First purge | `purgeNow` in `gcs.ts`, `clearPaths` and `clearKeys` in `edge-cache-clear.ts` | One request per path up to `CACHE_PURGE_MAX_PATHS`, one full purge above it; in keys mode, one request per tag and no paths; no retry. Started inside the request, so it has CPU; the request waits for it at most 10 s, and what is still queued then is sent when the instance next has CPU. |
+| First purge | `purgeNow` in `gcs.ts`, `clearPaths` and `clearKeys` in `edge-cache-clear.ts` | One request per path up to `CACHE_PURGE_MAX_PATHS`, one full purge above it; in keys mode, one request per tag and no paths; no retry. Started inside the request, so it has CPU; the request waits for it at most 10s, and what is still queued then is sent when the instance next has CPU. |
 | Purge by an instance that learned of it | `shared-revalidations.ts` (`notifyLearned`), `purgeServedAfterRevalidation` in `gcs.ts` | Logged, never rejects; one request per path, no retry. Skipped for revalidations found on the instance's first read, and never covers build-prerender hits. In keys mode, one request per tag it sent since, build-prerender hits included. |
 | Second purge | `onRevalidateComplete` in `gcs.ts`, `delayed-purges.ts` | On a timer: with request-based CPU it fires at the instance's next request; lost if the process stops first, unless the app calls `flushSharedTagsMapping()` (needs `NEXT_MANUAL_SIG_HANDLE`). |
 
@@ -313,9 +314,8 @@ Every purge request a process sends goes through one `PurgeQueue`
 (`src/edge/purge-queue.ts`).
 
 Why it exists: one `revalidateTag()` purges every page that carries the tag, one
-request per page. These used to start all together. On a site where one tag
-covered about 40,000 pages the process ran out of sockets (`connect EMFILE`) and
-could not answer visitors until the requests finished.
+request per page. Started all together, the requests can exhaust the process's
+sockets (`connect EMFILE`), so it cannot answer visitors until they finish.
 
 Next constructs a handler, and so a clearer, per request, so the queue belongs
 to the purge target and is shared by the whole process. A limit kept per clearer
@@ -325,10 +325,10 @@ would be a limit per request.
 |---|---|---|
 | Requests in flight | 10 | `CACHE_PURGE_CONCURRENCY` (1 to 200) |
 | Path purges waiting before one full purge replaces them | 200 | `CACHE_PURGE_MAX_PATHS` |
-| Pause after a 429 or 5xx | `Retry-After`, or 1 s doubling; at most 30 s | `MAX_BACKOFF_MS` |
+| Pause after a 429 or 5xx | `Retry-After`, or 1s doubling; at most 30s | `MAX_BACKOFF_MS` |
 | Times a full purge is sent | 3 | `FULL_PURGE_ATTEMPTS` |
 | Pauses in a row before giving up on what is waiting | 2 minutes in total | `GIVE_UP_AFTER_PAUSED_MS` |
-| Longest a caller waits for its purge | 10 s | `PURGE_WAIT_MS` |
+| Longest a caller waits for its purge | 10s | `PURGE_WAIT_MS` |
 
 #### Sending
 
@@ -336,7 +336,7 @@ would be a limit per request.
   wait. A request's timeout runs from when it starts, not from when it was
   queued.
 - **Repeats.** A path, key or full purge that is already waiting is not queued
-  again; the callers share the one request. One that is already in flight is
+  again; the callers share the one request. A purge already in flight is
   sent once more after it finishes, however many times it was asked for
   meanwhile. It is not joined, because the request in flight may have reached
   the CDN before the change the repeat is for.
@@ -360,13 +360,13 @@ holds for the site, which then refills from the origin as pages are requested.
 #### When the purge service refuses a request (429 or 5xx)
 
 - **Pause.** The queue stops starting requests for the response's `Retry-After`,
-  or 1 s doubling per refusal in a row, in both cases at most 30 s. Refusals of
+  or 1s doubling per refusal in a row, in both cases at most 30s. Refusals of
   requests sent before the pause began count as the same burst. Purges waiting,
   and those requested during the pause, are kept and merged.
 - **Recovery.** After the pause, purges are sent one at a time until the service
-  answers one normally (a timeout does not count), then at the usual limit.
+  answers a purge normally (a timeout does not count), then at the usual limit.
   Recovery also ends when a purge is requested with nothing waiting or in flight
-  and the pause ended more than 30 s ago: a single refusal would otherwise leave
+  and the pause ended more than 30s ago: a single refusal would otherwise leave
   an empty queue in recovery, counting the next refusal as one more in a row
   however much later it came. Purges left waiting by a late pause timer, or
   behind requests that time out, still belong to the same recovery and go one at
@@ -375,11 +375,11 @@ holds for the site, which then refills from the origin as pages are requested.
   purge is, up to `FULL_PURGE_ATTEMPTS` times in all: it is one request standing
   for every path it absorbed, and because it goes to the front it is the first
   request after a pause, when a refusal is most likely. It goes back to the
-  front and is sent after a pause (at least the 1 s base, even if its refusal
+  front and is sent after a pause (at least the 1s base, even if its refusal
   arrived after the pause it belonged to had ended). A full purge requested
   meanwhile shares the next attempt. If the last attempt is refused too, or it
-  fails any other way, the paths it stood for are not purged and nothing sends
-  them again. So a new build's purge, and each run of the background clean-up's
+  fails any other way, the paths it stood for are not purged and they are not
+  sent again. So a new build's purge, and each run of the background clean-up's
   purge, can be up to three requests.
 - **Giving up.** When the pauses of refusals in a row add up to
   `GIVE_UP_AFTER_PAUSED_MS` (the eighth refusal with the default doubling, fewer
@@ -400,23 +400,24 @@ holds for the site, which then refills from the origin as pages are requested.
 
 A purge can wait for a slot or through pauses, and on Cloud Run the timer that
 ends a pause can fire late. So callers that wait on a purge stop waiting after
-`PURGE_WAIT_MS`, which is a full purge's own timeout and was the longest wait
-before there was a queue. The purge stays queued and is still sent.
+`PURGE_WAIT_MS`, which is a full purge's own timeout. The purge stays queued and
+is still sent.
 
 | Caller | Waits |
 |---|---|
-| First purge of a revalidation (`purgeNow`) | 10 s. Not at all when a pause has at least 10 s left (`EdgeCacheClear.revalidationWaitMs`): nothing would be sent before it stopped waiting, and a CMS that retries on timeout would add to the load. Through a shorter pause it waits, so the purge goes out while the request is being served and the instance has CPU |
-| Full purge of a new build, before serving (both handlers) | 10 s, and only for the answer to the first request (`nukeCacheWithFirstAnswer()`), as before the queue. A refused purge is sent again in the background |
-| Background clean-up's full purge | 10 s. It holds a lock while it waits |
+| First purge of a revalidation (`purgeNow`) | 10s. Not at all when a pause has at least 10s left (`EdgeCacheClear.revalidationWaitMs`): nothing would be sent before it stopped waiting, and a CMS that retries on timeout would add to the load. Through a shorter pause it waits, so the purge goes out while the request is being served and the instance has CPU |
+| Full purge of a new build, before serving (both handlers) | 10s, and only for the answer to the first request (`nukeCacheWithFirstAnswer()`). A refused purge is sent again in the background |
+| Background clean-up's full purge | 10s. It holds a lock while it waits |
 | Shutdown flush of second purges | Until the deadline `flushSharedTagsMapping()` was given; warns if they are not all answered by then |
 | Public `clearEdgeCachePaths()`, `clearEdgeCache()` | The real result, at most until the queue gives up |
 
 A purge that outlasts its caller's wait counts as failed for that caller. A new
-build whose full purge is answered after the 10 s, or refused on its first
+build whose full purge is answered after the 10s, or refused on its first
 request, records it as pending for the background clean-up, which runs about a
 minute later. If the queue got that purge through in the meantime, in the same
 process, the clean-up counts it as sent and does not purge again. When the
-clean-up runs in another instance it cannot know, and sends one more full purge.
+clean-up runs in an instance that cannot know this, it sends one more
+full purge.
 
 A failed request is logged where it is sent, once, not by each caller that
 shared it.
@@ -459,7 +460,7 @@ caller passes and also drops any query string or fragment, since the CDN keys a
 page by its path alone.
 
 What gets grouped: paths are deduplicated per revalidation (`purgeTarget` in
-`gcs.ts`) and per `clearPaths` call, and second purges due within 1 s of each
+`gcs.ts`) and per `clearPaths` call, and second purges due within 1s of each
 other are merged per target (`delayed-purges.ts`). Across calls, the purge queue
 merges repeats and limits requests in flight (above). Requests per second are
 not limited; per-tenant limits are left to the platform.
@@ -615,9 +616,10 @@ HEAD response with a positive `s-maxage` that Next marks `x-nextjs-cache: STALE`
 as `public, max-age=0, must-revalidate`, except optimized images, so the CDN
 never stores a page already known to be stale.
 
-**Metrics.** Each process logs one JSON line every 60 s with the counts since
-the last (`responsesWithKeys`, `keysPerResponse`, `truncations`,
-`noStoreOverrides`, `staleKeptOutOfCdn`), and none when all are zero.
+**Metrics.** Each process logs one JSON line every 60s with the counts since
+the last line (`responsesWithKeys`, `keysPerResponse`, `truncations`,
+`noStoreOverrides`, `staleKeptOutOfCdn`). The metrics line is not logged when
+every count is zero.
 
 ## 6. Deploys (new generation)
 
@@ -669,8 +671,9 @@ not only a newer one. Every process that starts before `build-meta.json` holds
 its generation purges and creates the job (the second finds it already there).
 Only the one holding the job's lock deletes. A process that dies after the purge
 but before `build-meta.json` is written leaves the new build undetected, so the
-next process purges again; one that dies after leaves the job, which a later
-instance resumes once the lock expires. While two revisions serve at once (a
+next process purges again. A process that dies after `build-meta.json` is
+written leaves the job, which a later instance resumes once the lock expires.
+While two revisions serve at once (a
 rollout, a traffic split, a rollback), a cold start on either one purges the
 CDN, replaces the job with its own generation's and writes its own generation
 back; the instance working on the other generation's job stops before it deletes
@@ -693,16 +696,16 @@ own is unique, so it would otherwise never hit).
 | Gap | Effect | Where it is tracked |
 |---|---|---|
 | Second and background purges run on timers | Late under request-based CPU; lost on shutdown without `flushSharedTagsMapping()`. Even with it, a second purge whose revalidation is stored only during the flush is sent only if the purge flush has not yet taken its batch; otherwise it stays on the unref'd timer and is lost. A `tags.json`-flush purge (`purgeMissedRevalidations`; not sent in keys mode) that is already due is started but not awaited. The purge each instance sends when it learns of a revalidation covers most of this | README "Revalidations across processes" |
-| Revalidation first seen on an instance's first read of `revalidations.json` | That instance sends no purge for pages it served before, or while, its first read was in flight (`get()` serves after 2 s without waiting for the read to finish). Only the second purge covers them | – |
+| Revalidation first seen on an instance's first read of `revalidations.json` | That instance sends no purge for pages it served before, or while, its first read was in flight (`get()` serves after 2s without waiting for the read to finish). Only the second purge covers them | – |
 | Build-prerender hits are not recorded in `servedAt` | `onServed` runs only on the GCS-hit path of `get()` in `base.ts`, not when it returns a build prerender. An instance that serves an old prerendered page before it learns of the revalidation skips that page in its own purge, and only the timer-based second purge covers it. Not in keys mode, where that purge is by the keys the instance sent, build-prerender hits included | – |
 | `use cache` tag reload is background | A tag revalidated on another instance can be missed by this instance's `use cache` reads for up to about one refresh interval plus the reload's GCS round trip (see below) | README `CACHE_TAGS_REFRESH_INTERVAL_MS` |
 | GCS stall longer than the second-purge delay | An instance still serving without the revalidation can re-cache the old page after the last purge | – |
 | Route-cache delete fails part-way | Deletes that still fail after their retry are counted and logged when the job finishes (counts by status, the fix); the next deploy deletes them. A listing that still fails releases the lock with the cursor, and a later instance resumes. Objects left over are never served, since their generation stamp differs, but take up storage meanwhile; with a permission problem every deploy fails the same way | – |
 | Route keys added back after the prune | An entry that can't be read when its key is added back is logged as a warning, and a later run does not retry it. Until that page is cached again, revalidating its tags does not purge it from the CDN, except in keys mode, whose key purges reach it. An add-back that is not stored stops the run, and the next run retries it from the saved removals | – |
 | Route keys missing during the prune | The prune runs while the new build serves. A key whose page the new build cached after its removal was decided is out of `tags.json` from when the removals are stored until the add-back listing of `route-cache/` reaches it and is flushed, which with a large bucket or throttled CPU can take minutes. Revalidating its tags meanwhile purges the tags as CDN keys but not that page's path; in keys mode the keys are all that is purged, and they reach the page | – |
-| Prune holder replaced mid-prune | A holder that stalls past the 60 s lock while writing its removals can store them after the new holder added keys back. It adds back itself before stopping; if that listing fails or the process stops first, those pages lose their keys until cached again | – |
+| Prune holder replaced mid-prune | A holder that stalls past the 60s lock while writing its removals can store them after the new holder added keys back. It adds back itself before stopping; if that listing fails or the process stops first, those pages lose their keys until cached again | – |
 | Background delete under request-based CPU | Cloud Run throttles CPU between requests, so the delete only moves forward while requests arrive. On a site that scales to zero the job waits for the next request; old objects take up storage meanwhile, but are not served | – |
-| Clean-up totals after a crash | A run that stops without releasing the lock (process killed) loses the counts since its last renewal, about 15 s of work, so the final totals undercount deletes | – |
+| Clean-up totals after a crash | A run that stops without releasing the lock (process killed) loses the counts since its last renewal, about 15s of work, so the final totals undercount deletes | – |
 | Clean-up lists `route-cache/` three times | The delete, the prune's decisions and the add-back each list every object. The deletes take most of the run time, but under throttled CPU each listing adds to how long the lock must be held | – |
 | `build-meta.json` write fails | The check is retried by the next handler, so each request purges the CDN again (the job already exists, so the delete is not started again) until a write succeeds. The clean-up then starts only from route-cache reads, at most once a minute | – |
 | Two revisions serving at once | Cold starts on either revision replace the clean-up job and fully purge in turn, so each deletes the other's entries and the CDN can cache old instances' pages after the new revision's purge (section 6) | – |
@@ -726,7 +729,7 @@ when all of these hold:
   server action or webhook.
 - The render makes no read through the route cache handler. Any `get()` there (a
   static or ISR page or route handler, a cached `fetch`) waits up to
-  `REFRESH_WAIT_MS` (2 s, `src/handlers/gcs.ts`) for `revalidations.json` and
+  `REFRESH_WAIT_MS` (2s, `src/handlers/gcs.ts`) for `revalidations.json` and
   copies it into `tagsManifest`, which `invalidatedAt()` checks. A dynamic page
   or route handler whose only caching is `use cache` makes no such read.
 - This instance's `_tags.json` reload has not picked up the revalidation yet.

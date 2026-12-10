@@ -21,7 +21,6 @@ export async function POST(request: NextRequest) {
     const safeTag = sanitizeForLog(String(tag));
     console.log(`[API] /api/revalidate - Revalidating cache tag: ${safeTag}`);
 
-    // Revalidate the specified cache tag
     revalidateTag(tag, 'max');
 
     return NextResponse.json({
@@ -41,7 +40,8 @@ export async function POST(request: NextRequest) {
 }
 
 // Also support GET method for easier testing:
-// ?tag=<tag> runs revalidateTag(tag, 'max'); ?path=<path>[&type=layout|page] runs revalidatePath.
+// ?tag=<tag> runs revalidateTag(tag, 'max').
+// ?path=<path>[&type=layout|page] runs revalidatePath.
 export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const tag = url.searchParams.get('tag');

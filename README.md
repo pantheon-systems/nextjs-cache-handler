@@ -13,19 +13,14 @@ and 16 releases.
 
 ## Features
 
-- **Dual Cache Handlers**: Support for both GCS (production) and file-based
-  (development) caching
-- **Next.js 16 `use cache` Support**: Handlers for the new `cacheHandlers`
-  (plural) API
-- **Tag-Based Invalidation**: Efficient O(1) cache invalidation using tag
-  mapping
-- **Edge Cache Clearing**: Automatic CDN cache invalidation on Pantheon
-  infrastructure
-- **Build-Aware Caching**: Automatically invalidates route cache on new builds
-- **Static Route Preservation**: Preserves SSG routes during cache clearing
-- **Edge-Runtime Safe**: Ships an edge-safe entry so a globally-configured cache
-  handler doesn't break edge routes or edge middleware (see [Edge runtime
-  safety](#edge-runtime-safety))
+- GCS (production) and file-based (development) cache handlers
+- Handlers for the Next.js 16 `use cache` `cacheHandlers` (plural) API
+- O(1) cache invalidation by tag, using a tag-to-keys mapping
+- CDN cache invalidation on Pantheon infrastructure
+- Route cache invalidation on each new build
+- Static (SSG) routes are kept when the cache is cleared
+- An edge-safe entry, so a globally configured cache handler doesn't break edge
+  routes or edge middleware (see [Edge runtime safety](#edge-runtime-safety))
 
 ## Installation
 
@@ -33,7 +28,7 @@ and 16 releases.
 npm install @pantheon-systems/nextjs-cache-handler
 ```
 
-## Quick Start
+## Quick start
 
 ### 1. Create a cache handler file
 
@@ -67,7 +62,7 @@ export default nextConfig;
 
 ## Edge runtime safety
 
-The GCS and file handlers are Node-only — they import `fs` and
+The GCS and file handlers are Node-only. They import `fs` and
 `@google-cloud/storage`. When a cache handler is configured **globally** (via
 `cacheHandler` / `cacheHandlers` in `next.config`, as Pantheon's build adapter
 does zero-touch), Next.js bundles it into **edge routes and edge middleware**
@@ -79,10 +74,10 @@ same API backed by no-op handlers, and maps it through the `edge-light`,
 `worker`, `workerd`, and `browser` [export
 conditions](https://nodejs.org/api/packages.html#conditional-exports). Next's
 edge compiler resolves the edge-safe entry; the Node server resolves the real
-handlers. No configuration is needed — importing
+handlers. Configuration is not needed. Importing
 `@pantheon-systems/nextjs-cache-handler` just works in both runtimes.
 
-> ⚠️ **Do not add this package to `transpilePackages`.** Transpiling a package
+> **Do not add this package to `transpilePackages`.** Transpiling a package
 > makes Next's edge compiler bundle its source and **ignore the `edge-light`
 > export condition**, which drags the Node handlers back into the edge bundle
 > and reintroduces the `fs`/`net` build failure. Leave it as a normal
@@ -110,28 +105,28 @@ interface CacheHandlerConfig {
 }
 ```
 
-## Environment Variables
+## Environment variables
 
 | Variable | Description | Required |
 |----------|-------------|----------|
 | `CACHE_BUCKET` | GCS bucket name for storing cache | Required for GCS handler |
 | `OUTBOUND_PROXY_ENDPOINT` | Edge cache proxy endpoint (Pantheon infrastructure) | Optional (enables edge cache clearing) |
 | `CACHE_DEBUG` | Enable debug logging (`true` or `1`) | Optional |
-| `CACHE_TAGS_FLUSH_INTERVAL_MS` | How often each server process writes the tag-to-keys mapping to GCS (default `5000`, minimum `1000`). Not used with `CACHE_PURGE_MODE=keys`, which does not write the mapping. See [Tag-Based Invalidation](#tag-based-invalidation). | Optional |
+| `CACHE_TAGS_FLUSH_INTERVAL_MS` | How often each server process writes the tag-to-keys mapping to GCS (default `5000`, minimum `1000`). Not used with `CACHE_PURGE_MODE=keys`, which does not write the mapping. See [Tag-based invalidation](#tag-based-invalidation). | Optional |
 | `CACHE_USE_CACHE_MEMORY_MB` | Memory each server process keeps for `'use cache'` entries it has read or written, evicting the least recently used (default `32`, `0` disables; the `memoryMb` option of `createUseCacheHandler` takes precedence). A hit from memory resolves without a GCS round trip, which keeps it in the static part of a cached navigation; tag and revalidate expiry apply as for GCS hits. | Optional |
-| `CACHE_INVALIDATION_DELETE_CONCURRENCY` | Deletes in flight at once when a new build deletes the earlier builds' entries in `route-cache/` (in the background), and when `clearSharedCache()` runs (default `50`, clamped to `1`–`200`). Raising it shortens the background delete; lowering it eases GCS throttling. See [Build Invalidation](#build-invalidation). | Optional |
-| `CACHE_PURGE_CONCURRENCY` | CDN purge requests in flight at once per server process (default `10`, clamped to `1`–`200`). The rest wait their turn. See [Edge Cache Clearing](#edge-cache-clearing). | Optional |
-| `CACHE_PURGE_MAX_PATHS` | Most path purges outstanding per server process (default `200`, minimum `1`): the paths a purge adds plus those still waiting to be sent. A purge that would take the total over it clears the site's whole CDN cache with one request instead. See [Edge Cache Clearing](#edge-cache-clearing). | Optional |
+| `CACHE_INVALIDATION_DELETE_CONCURRENCY` | Deletes in flight at once when a new build deletes the earlier builds' entries in `route-cache/` (in the background), and when `clearSharedCache()` runs (default `50`, clamped to `1`–`200`). Raising it shortens the background delete; lowering it eases GCS throttling. See [Build invalidation](#build-invalidation). | Optional |
+| `CACHE_PURGE_CONCURRENCY` | CDN purge requests in flight at once per server process (default `10`, clamped to `1`–`200`). The rest wait their turn. See [Edge cache clearing](#edge-cache-clearing). | Optional |
+| `CACHE_PURGE_MAX_PATHS` | Most path purges outstanding per server process (default `200`, minimum `1`): the paths a purge adds plus those still waiting to be sent. A purge that would take the total over it clears the site's whole CDN cache with one request instead. See [Edge cache clearing](#edge-cache-clearing). | Optional |
 | `CACHE_SURROGATE_KEYS` | On unless set to `off` (case ignored): puts each CDN-cacheable response's Next.js cache tags in a `Surrogate-Key` header, so the key purges `revalidateTag()` and `revalidatePath()` send match the page at the CDN. With `off`, `CACHE_PURGE_MODE` defaults to `paths`. See [Cache tags as Surrogate-Key](#cache-tags-as-surrogate-key). | Optional |
 | `CACHE_SURROGATE_KEYS_MAX` | Most keys in one `Surrogate-Key` header (default `380`, minimum `1`, maximum `385`). Tags are sorted and the rest are left out. The header is also limited to 8,000 bytes. | Optional |
-| `CACHE_PURGE_MODE` | What a revalidation purges at the CDN: `keys` (default), `paths` or `both`, case ignored. `keys` purges each revalidated tag as a key alone; see [Edge Cache Clearing](#edge-cache-clearing). `keys` also sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or when Next.js served it from its response cache and no tags were recorded for it, so the CDN keeps no copy a key purge can't reach. `paths` purges the URLs of the affected pages and each tag as a key. `both` does the same and, for a revalidation another process made, also sends the key purges `keys` sends. Unset, or any other value (which logs a warning), gives `keys`, or `paths` when `CACHE_SURROGATE_KEYS=off`. `keys` set with `CACHE_SURROGATE_KEYS=off` logs a warning and uses `both`. | Optional |
+| `CACHE_PURGE_MODE` | What a revalidation purges at the CDN: `keys` (default), `paths` or `both`, case ignored. `keys` purges each revalidated tag as a key alone; see [Edge cache clearing](#edge-cache-clearing). `keys` also sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or when Next.js served it from its response cache and no tags were recorded for it, so the CDN keeps no copy a key purge can't reach. `paths` purges the URLs of the affected pages and each tag as a key. `both` does the same and, for a revalidation another process made, also sends the key purges `keys` sends. Unset, or any other value (which logs a warning), gives `keys`, or `paths` when `CACHE_SURROGATE_KEYS=off`. `keys` set with `CACHE_SURROGATE_KEYS=off` logs a warning and uses `both`. | Optional |
 | `CACHE_REVALIDATIONS_MAX_AGE_DAYS` | With `CACHE_PURGE_MODE=keys`, how many days a revalidation is kept in `revalidations.json` (default `31`): a deploy removes the older ones that are also older than the previous build. It must be more than the age at which the cache bucket deletes objects (30 days on Pantheon); a value of `30` or less logs a warning at startup, and a value that is not a positive number logs a warning and uses `31`. See [How long revalidations are kept](#how-long-revalidations-are-kept). | Optional |
 | `CACHE_STALE_NO_CDN` | `on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, so the CDN never stores a page already known to be stale. Optimized images are left as they are. It raises origin load for stale-while-revalidate pages. Works without `CACHE_SURROGATE_KEYS`. | Optional |
 | `CACHE_BUILD_INVALIDATION` | `off` stops a new build from deleting `route-cache/` (it still records the build, purges the CDN and, outside `CACHE_PURGE_MODE=keys`, removes earlier builds' keys from the tags map), for when the delete itself is the problem. Entries from earlier builds are still never served; they only take up storage until a deploy runs without `off`. Any other value, or unset, deletes as usual. | Optional |
 | `CACHE_GCS_API_ENDPOINT` | Base URL of a GCS emulator for the GCS handlers to use instead of GCS, such as `http://localhost:4443` for [fake-gcs-server](https://github.com/fsouza/fake-gcs-server); the integration tests use it. `STORAGE_EMULATOR_HOST` does not work for this: the storage library builds API and upload URLs from it differently, so no value serves both. Requests to it are sent without credentials, so it is ignored, with an error, on Cloud Run (when `K_SERVICE` is set). | Optional (testing only) |
-| `CACHE_TAGS_REFRESH_INTERVAL_MS` | How often each server process reads revalidations made by other processes (default `1000`, minimum `100`). `revalidateTag()` schedules a second CDN purge for one interval plus up to 1 s (the interval again, capped at 1 s) after the first, 2 s by default. The `use cache` handler also reloads tag timestamps at most once per interval, in the background. See [Revalidations across processes](#revalidations-across-processes). | Optional |
+| `CACHE_TAGS_REFRESH_INTERVAL_MS` | How often each server process reads revalidations made by other processes (default `1000`, minimum `100`). `revalidateTag()` schedules a second CDN purge for one interval plus up to 1s (the interval again, capped at 1s) after the first, 2s by default. The `use cache` handler also reloads tag timestamps at most once per interval, in the background. See [Revalidations across processes](#revalidations-across-processes). | Optional |
 
-## API Reference
+## API reference
 
 ### `createCacheHandler(config?)`
 
@@ -210,7 +205,7 @@ const clearedCount = await clearSharedCache();
 console.log(`Cleared ${clearedCount} cache entries`);
 ```
 
-### Direct Handler Access
+### Direct handler access
 
 For advanced use cases, you can import the handlers directly:
 
@@ -221,7 +216,7 @@ import { FileCacheHandler, GcsCacheHandler } from '@pantheon-systems/nextjs-cach
 export default FileCacheHandler;
 ```
 
-## Next.js 16 `use cache` Handlers
+## Next.js 16 `use cache` handlers
 
 Next.js 16 introduces the `'use cache'` directive with a new `cacheHandlers`
 (plural) configuration. This package provides handlers for it.
@@ -230,7 +225,7 @@ Next.js 16 introduces the `'use cache'` directive with a new `cacheHandlers`
 
 `createUseCacheHandler` returns the handler **class**. Next.js's `cacheHandlers`
 (plural) API expects each entry's default export to be an **instance** with
-callable `.get/.set/...` methods — Next does not call `new` on it. So you must
+callable `.get/.set/...` methods. Next does not call `new` on it. So you must
 instantiate the class with `new` and export the instance:
 
 ```typescript
@@ -292,20 +287,20 @@ import { getUseCacheStats } from '@pantheon-systems/nextjs-cache-handler';
 const stats = await getUseCacheStats();
 ```
 
-### Direct Handler Access
+### Direct handler access
 
 ```typescript
 import { UseCacheFileHandler, UseCacheGcsHandler } from '@pantheon-systems/nextjs-cache-handler';
 ```
 
-## Cache Types
+## Cache types
 
 The handler distinguishes between two cache types:
 
-- **Fetch Cache**: Stores data from `fetch()` calls with caching enabled
-- **Route Cache**: Stores rendered pages and route data
+- The fetch cache stores data from `fetch()` calls with caching enabled.
+- The route cache stores rendered pages and route data.
 
-## Tag-Based Invalidation
+## Tag-based invalidation
 
 The handler maintains a tag-to-keys mapping for efficient O(1) cache
 invalidation:
@@ -361,8 +356,9 @@ handler therefore:
 
 A freshly cached page can therefore be absent from the mapping for up to the
 flush interval. A `revalidateTag()` on another process in that window cannot
-purge it, so the process that flushes the key does: after each flush it purges
-the keys whose tags were revalidated after they were cached. The CDN can then
+purge it, so the process that flushes the key purges the page. After each
+flush, the process purges the keys whose tags were revalidated after they were
+cached. The CDN can then
 serve such a page stale for up to one flush interval. Raise
 `CACHE_TAGS_FLUSH_INTERVAL_MS` if a site that runs many instances still logs
 `429` warnings during cold-cache bursts; lower it (minimum `1000`) if the
@@ -379,7 +375,7 @@ interval, or keep max instances near that figure, for such sites. Next.js exits
 on `SIGTERM` before the handler can flush. If your app sets
 `NEXT_MANUAL_SIG_HANDLE` and handles the signal itself, call
 `flushSharedTagsMapping()` from this package before exiting. It retries a failed
-write until a deadline (`{ timeoutMs }`, default 8000 ms, inside Cloud Run's 10
+write until a deadline (`{ timeoutMs }`, default 8000ms, inside Cloud Run's 10
 s grace period), since several instances shutting down together take turns on
 the shared object. Call it from process-level code such as a custom `server.js`,
 which shares the module instance Next.js loaded the cache handler into. Code
@@ -396,18 +392,18 @@ pages, route handlers and `fetch` entries against it. The GCS handler also
 stores each revalidation in `cache/tags/revalidations.json`, and every process
 applies the stored ones to its own manifest before serving from the cache,
 reading the object at most once per `CACHE_TAGS_REFRESH_INTERVAL_MS`. Cache
-reads wait for that read until 2 s after it started, then serve with what the
+reads wait for that read until 2s after it started, then serve with what the
 process already knows, so a read that arrives during a slow one waits only for
 the time left. A slow read logs one warning per streak, and the recovery
 message reports how many cache reads were served without it.
 
 `revalidateTag()` and `revalidatePath()` therefore:
 
-1. store the revalidation (waiting up to 250 ms so revalidations from the same
-   moment share one write, then retrying a failed write for up to 5 s);
+1. store the revalidation (waiting up to 250ms so revalidations from the same
+   moment share one write, then retrying a failed write for up to 5s);
 2. purge the CDN;
 3. purge the CDN again once every process has applied it (two refresh
-   intervals, 2 s by default), so a process that had not refreshed yet cannot
+   intervals, 2s by default), so a process that had not refreshed yet cannot
    put the old page back in the CDN.
 
 A process that had not refreshed yet can put the old page back in the CDN
@@ -427,16 +423,16 @@ MB of memory, forgetting the least recently sent first. With `both`, it sends
 those key purges as well as the path purges.
 
 A server action that revalidates responds after step 2; step 3 runs on a timer.
-Second purges that come due within 1 s of each other are sent together, each
+Second purges that come due within 1s of each other are sent together, each
 path and key once, so a burst of revalidations sends about one purge per second
 per process. A process that gets no CPU between requests (Cloud Run with
 request-based CPU allocation) sends an overdue second purge at its next request;
-one that stops before then loses it unless the app calls
+a process that stops before then loses it unless the app calls
 `flushSharedTagsMapping()` at shutdown, which sends it (waiting until it is due,
 within its deadline) and waits for the answer until the deadline, logging a
 warning for purges still unanswered then. A route handler responds first;
 Next.js finishes the revalidation after the response. If the revalidation could
-not be stored within 5 s, it is retried on later cache reads and the second
+not be stored within 5s, it is retried on later cache reads and the second
 purge is scheduled once it is stored; `flushSharedTagsMapping()` also stores
 such revalidations at shutdown.
 
@@ -450,9 +446,9 @@ served), so it first deletes the fetch entries the tags mapping lists under
 those tags. The object therefore holds roughly the revalidations made since the
 previous deploy. Each build records when its prerenders were written (`builtAt`
 in `build-meta.json`, less a minute's margin), so the first deploy after
-upgrading does not prune anything; pruning starts at the one after. A fetch
-entry missing from the tags mapping (one whose mapping update was lost) is not
-deleted and is served again once its revalidation is pruned.
+upgrading does not prune anything; pruning starts at the deploy after that. A
+fetch entry missing from the tags mapping (an entry whose mapping update was
+lost) is not deleted and is served again once its revalidation is pruned.
 
 With `CACHE_PURGE_MODE=keys`, a deploy prunes by age instead, and deletes no
 fetch entries: it removes the revalidations older than
@@ -472,7 +468,7 @@ The revalidations object accepts about one write per second across all
 processes. Next.js gathers every `revalidateTag()` and `revalidatePath()` call
 made while handling one request and passes them to the handler together, one
 call per cacheLife profile, so they share a write. Revalidations that reach a
-process within 250 ms of each other share one too. A CMS that sends one webhook
+process within 250ms of each other share one too. A CMS that sends one webhook
 per changed item, many per second, makes processes take turns on the object
 and delays each revalidation; send the changed items in one request instead:
 
@@ -517,9 +513,9 @@ synchronously on `updateTags()` so other instances see revalidations promptly,
 but serializes concurrent calls, merges with the stored timestamps under the
 same generation precondition, and backs off on failure.
 
-## Edge Cache Clearing
+## Edge cache clearing
 
-When deployed on Pantheon, the cache handlers automatically clear the CDN edge
+When deployed on Pantheon, the cache handlers clear the CDN edge
 cache when cache entries are invalidated. This is triggered by:
 
 - `revalidateTag()` calls (clears matching surrogate keys and paths)
@@ -556,9 +552,9 @@ fails the cache operation.
 ### Limits on purge requests
 
 One `revalidateTag()` can affect thousands of pages: a tag for a menu that every
-page renders is on every page. Purging each of those by path used to mean one
-request per page, all started together, which could leave the server unable to
-answer visitors until they finished. Purges are now bounded:
+page renders is on every page. Purging each of those by path means one request
+per page. Started all together, they could leave the server unable to answer
+visitors until they finished, so purges are bounded:
 
 - **At most `CACHE_PURGE_CONCURRENCY` purge requests are in flight** (default
   `10`) per server process. Others wait.
@@ -569,11 +565,11 @@ answer visitors until they finished. Purges are now bounded:
   sent as surrogate keys. The handler logs `One purge added <n> paths, over
   CACHE_PURGE_MAX_PATHS (<max>): purging the whole edge cache instead`.
 - **Repeats are merged.** A path, key or full purge that is already waiting is
-  not sent twice. One already in flight is sent once more after it, however
-  often it is requested meanwhile.
+  not sent twice. A purge already in flight is sent once more after it finishes,
+  however often it is requested meanwhile.
 - **The handler pauses when the purge service is overloaded.** After a 429 or
-  5xx it stops sending for the response's `Retry-After`, or for 1 s doubling, in
-  both cases at most 30 s, and logs
+  5xx it stops sending for the response's `Retry-After`, or for 1s doubling, in
+  both cases at most 30s, and logs
   `Purge service answered HTTP <status>: pausing edge purges for <n> ms`. A path
   or key purge that was refused is not sent again; a full purge is, up to three
   times in all, because it can stand for hundreds of paths. Purges waiting, and
@@ -590,7 +586,7 @@ answer visitors until they finished. Purges are now bounded:
 - **`revalidateTag()`, `revalidatePath()` and a starting process wait at most 10
   s for their purge.** A purge that takes longer, because it is waiting its
   turn, is still sent; the caller just stops waiting for it. When a pause after
-  a refusal has 10 s or more left, `revalidateTag()` and `revalidatePath()` do
+  a refusal has 10s or more left, `revalidateTag()` and `revalidatePath()` do
   not wait at all: the purge is queued and sent when the pause ends. A new build
   waits only for the first answer to its full purge: if that is a refusal it
   starts serving, and the purge is sent again in the background.
@@ -605,7 +601,7 @@ To purge by path more often, raise `CACHE_PURGE_MAX_PATHS`; each path is one
 request to a shared service, so raise it with care. Tags that cover fewer pages
 keep revalidations under the limit.
 
-To get close to the earlier behaviour, set `CACHE_PURGE_MAX_PATHS` very high and
+To nearly remove these limits, set `CACHE_PURGE_MAX_PATHS` very high and
 `CACHE_PURGE_CONCURRENCY=200`.
 
 ### Cache tags as Surrogate-Key
@@ -654,7 +650,7 @@ the cache entries it was built from in a `Surrogate-Key` header:
     `revalidatePath('/api/products/7')` for `/shop/7`, doesn't reach the
     response; `revalidatePath()` of the visitor's URL, or of the destination's
     dynamic route, such as `revalidatePath('/api/products/[id]', 'layout')`,
-    does.
+    reaches the response.
 
   For `/api/products/7`, served by `app/api/products/[id]/route.ts`, that is
   `_N_T_/layout`, `_N_T_/api/layout`, `_N_T_/api/products/layout`,
@@ -701,13 +697,14 @@ cache.
 
 A response sent as `private, no-store`, cut to the limit, or with tags left out
 logs a JSON warning (`"severity": "WARNING"`), at most once per path per minute
-and 100 times a minute in all. Every 60 s each server process logs one JSON
+and 100 times a minute in all. Every 60s each server process logs one JSON
 line, `nextjs-cache-handler surrogate-key metrics`, with the counts since the
-last one: `responsesWithKeys`, `keysPerResponse` (by bucket), `truncations`,
+last line: `responsesWithKeys`, `keysPerResponse` (by bucket), `truncations`,
 `pathKeysAdded` (responses outside the response cache given their path tags),
-`noStoreOverrides` and `staleKeptOutOfCdn`. Nothing is logged when all are zero.
+`noStoreOverrides` and `staleKeptOutOfCdn`. The metrics line is not logged
+when every count is zero.
 
-## Build Invalidation
+## Build invalidation
 
 On each new build, the handler automatically:
 
@@ -736,12 +733,12 @@ deploy, and each delete is conditional on the object being the version listed,
 so an entry rewritten in between is kept.
 
 Only one instance at a time deletes. The job object is also a lock, taken with a
-conditional write and renewed every 15 s (also between batches of deletes, so a
+conditional write and renewed every 15s (also between batches of deletes, so a
 slow page doesn't outlast it) with the last object name reached and the counts
-so far. If the holder stops, the lock lapses after 60 s and the next instance to
+so far. If the holder stops, the lock lapses after 60s and the next instance to
 check resumes from that name. Instances check when they start and at most once a
 minute on route-cache reads. A newer deploy replaces the job, and an instance
-still working on the old one stops at its next renewal (within about 15 s), or
+still working on the old one stops at its next renewal (within about 15s), or
 before it deletes from the next page it lists. Another instance of the same
 build noting a failed CDN purge on the job does not stop the holder. On Cloud
 Run with request-based billing an instance gets almost no CPU between requests,
@@ -772,7 +769,8 @@ last renewal.
 While it runs, the job logs its progress as a warning at most once every 5
 minutes: `Route cache clean-up for build <id>: deleted <n> objects of earlier
 builds so far (<listed> listed, <kept> of this build kept), up to <object>, in
-run <run>`, then `… pruning the tags map, in run <run>` once the delete is done.
+run <run>`, then `… pruning the tags map, in run <run>` once the delete
+is done.
 
 A failed full CDN purge is logged as an error and retried by later runs of the
 job, which stays until the purge succeeds or 5 runs have tried, when it gives up
@@ -782,7 +780,7 @@ about 16 minutes after the failed purge; a retry also waits for an instance to
 check the job, at most once a minute on a route-cache read.
 
 A listing that fails with throttling, a timeout, a server error or a network
-error is retried twice (after 1 s, then 2 s); deletes that fail that way are
+error is retried twice (after 1s, then 2s); deletes that fail that way are
 retried once per page. What still fails is logged with the failure counts by
 status (`503 x8, 403 x2`) and what to change: delete permission on the bucket
 (an error, since every deploy fails the same way until it is fixed), or a lower
@@ -811,18 +809,18 @@ CACHE_DEBUG=true npm run start
 CACHE_DEBUG=1 npm run start
 ```
 
-### Log Levels
+### Log levels
 
 The cache handler uses four log levels:
 
-| Level | When Shown | Use Case |
+| Level | When shown | Use case |
 |-------|------------|----------|
 | `debug` | Only when `CACHE_DEBUG=true` | Verbose operational logs (GET, SET, HIT, MISS) |
 | `info` | Only when `CACHE_DEBUG=true` | Important events (initialization, cache cleared) |
 | `warn` | Always | Recoverable issues that might need attention |
 | `error` | Always | Errors that affect cache operations |
 
-### Example Output
+### Example output
 
 When debug logging is enabled, you'll see output like:
 
@@ -849,7 +847,7 @@ When debug logging is enabled, you'll see output like:
    npm whoami
    ```
 
-### Publishing Steps
+### Publishing steps
 
 1. **Update the version** in `package.json`:
    ```bash
@@ -877,7 +875,7 @@ When debug logging is enabled, you'll see output like:
    The `--access public` flag is required for scoped packages to be publicly
    accessible.
 
-### Verify Publication
+### Verify publication
 
 After publishing, verify the package is available:
 ```bash

@@ -91,9 +91,9 @@ export function withServedTrailingSlash(urlPath: string, trailingSlash: boolean)
 /**
  * The path to purge for a URL a caller passes in: withServedTrailingSlash of its
  * pathname, without a query string or fragment. The CDN keys a page by its path
- * alone, and edge-cache-clearer would hash a query as part of the path, so it
- * would match nothing. Route paths from cache keys have no query, so a `?` or `#`
- * in them is part of the path and must not go through this.
+ * alone, and a query hashed as part of the path would match nothing. Route
+ * paths from cache keys have no query, so a `?` or `#` in them is part of the
+ * path and must not go through this.
  */
 export function urlToPurgePath(url: string, trailingSlash: boolean): string {
   const suffixStart = url.search(/[?#]/);
@@ -103,8 +103,8 @@ export function urlToPurgePath(url: string, trailingSlash: boolean): string {
 
 /**
  * The URL a route path is served at: with `basePath`, and with the slash
- * `trailingSlash` adds. Next adds it only when the last segment has no `.`,
- * and never under `/.well-known` (lib/load-custom-routes.ts).
+ * `trailingSlash` adds. Next adds the slash only when the last segment has
+ * no `.`, and never under `/.well-known` (lib/load-custom-routes.ts).
  */
 export function toPublicPath(routePath: string, config: SiteUrlConfig): string {
   const publicPath = withServedTrailingSlash(routePath, config.trailingSlash);
@@ -123,14 +123,16 @@ export function pagesDataRoute(routePath: string, config: SiteUrlConfig): string
   if (!config.buildId) {
     return null;
   }
-  // As Next's getAssetPathFromRoute: `/` -> `/index`, `/index/foo` -> `/index/index/foo`.
+  // As Next's getAssetPathFromRoute: `/` becomes `/index`, and `/index/foo`
+  // becomes `/index/index/foo`.
   const assetPath = routePath === '/' ? '/index' : /^\/index(\/|$)/.test(routePath) ? `/index${routePath}` : routePath;
   return `${config.basePath}/_next/data/${config.buildId}${assetPath}.json`;
 }
 
 /**
  * The path a Pages Router route path under a default locale is also served at,
- * without the locale prefix (`/en/blog` -> `/blog`, `/en` -> `/`), or null.
+ * without the locale prefix (`/en/blog` becomes `/blog`, `/en` becomes `/`),
+ * or null.
  * Next keys such pages with the locale but serves the default locale unprefixed.
  */
 export function withoutDefaultLocale(routePath: string, config: SiteUrlConfig): string | null {

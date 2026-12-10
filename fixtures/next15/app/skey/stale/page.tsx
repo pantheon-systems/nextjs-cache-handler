@@ -1,4 +1,5 @@
-// Surrogate-Key integration tests: goes stale after one second (CACHE_STALE_NO_CDN).
+// Surrogate-Key integration tests. This page goes stale after one second
+// (CACHE_STALE_NO_CDN).
 export const revalidate = 1;
 
 export default function SkeyStalePage() {

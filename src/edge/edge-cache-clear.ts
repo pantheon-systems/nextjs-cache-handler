@@ -9,9 +9,10 @@ const FULL_PURGE_TIMEOUT_MS = 10000;
 /**
  * How long a request, or a process starting up, waits for a purge it asked for.
  * A purge waits its turn in the queue, and through any pause while the purge
- * service is overloaded, so without this a caller could wait as long as that
- * lasts. The purge is still sent; only the waiting stops. Set to a full purge's
- * timeout, which was the longest a caller could wait before there was a queue.
+ * service is overloaded, so without this a caller could wait as long as the
+ * pause lasts. The purge is still sent; only the waiting stops. Set to a full
+ * purge's timeout, which was the longest a caller could wait before there was a
+ * queue.
  */
 export const PURGE_WAIT_MS = FULL_PURGE_TIMEOUT_MS;
 
@@ -87,9 +88,9 @@ export class EdgeCacheClear {
   /**
    * How long a request should wait for a purge it asks for now. Not at all when
    * the purge service has refused a request and the pause that follows outlasts
-   * the limit: nothing would be sent before the request stopped waiting. Through
-   * a shorter pause it does wait, because on Cloud Run the timer that ends the
-   * pause may not run once no request is being served.
+   * the limit: a purge is not sent before the request stops waiting. Through a
+   * shorter pause the request still waits, because on Cloud Run the timer that
+   * ends the pause may not run while requests are not being served.
    */
   get revalidationWaitMs(): number {
     return purgeQueueFor(this.baseUrl).pauseLeftMs >= PURGE_WAIT_MS ? 0 : PURGE_WAIT_MS;
@@ -143,7 +144,7 @@ export class EdgeCacheClear {
   }
 
   /**
-   * Clear the entire edge cache (nuclear option).
+   * Clear the entire edge cache.
    */
   async nukeCache(): Promise<CacheClearResult> {
     return this.fullPurgeResult(this.enqueueFullPurge().settled);
@@ -151,9 +152,9 @@ export class EdgeCacheClear {
 
   /**
    * A full purge for a caller that must not wait through its retries: a new
-   * build, which holds its first request on the purge. `firstAnswer` is the
-   * answer to the first request sent for it; `settled` is what nukeCache()
-   * returns. They differ only when that request is refused and sent again.
+   * build, whose first request waits for the purge. `firstAnswer` is the answer
+   * to the first request sent for it; `settled` is what nukeCache() returns.
+   * They differ only when the first request is refused and sent again.
    */
   nukeCacheWithFirstAnswer(): { firstAnswer: Promise<CacheClearResult>; settled: Promise<CacheClearResult> } {
     const { firstAnswer, settled } = this.enqueueFullPurge();
@@ -190,9 +191,10 @@ export class EdgeCacheClear {
 
     const startTime = Date.now();
 
-    // Each path once: `a` and `/a` are the same request (clearSinglePath adds the slash).
-    // Values come from the build output and can be malformed at run time, so nothing here
-    // assumes a string: clearSinglePath rejects and logs those.
+    // Each path once: `a` and `/a` are the same request (clearSinglePath adds
+    // the slash). Values come from the build output and can be malformed at run
+    // time, so this code does not assume a string: clearSinglePath rejects and
+    // logs those.
     const seen = new Set<unknown>();
     const unique = paths.filter((routePath) => {
       const key =
@@ -204,9 +206,10 @@ export class EdgeCacheClear {
       return true;
     });
 
-    // Paths other purges still have waiting count too, or many purges just under the limit
-    // would add up to the flood the limit is there to stop.
-    // Paths already queued are not counted again: their purge is shared, not repeated.
+    // Paths other purges still have waiting count too. Otherwise many purges,
+    // each just under the limit, would together send more path purges than the
+    // limit allows. Paths already queued are not counted again: their purge is
+    // shared, not repeated.
     const maxPaths = resolvePurgeMaxPaths();
     const queue = purgeQueueFor(this.baseUrl);
     const alreadyWaiting = queue.waitingPathCount;
@@ -237,7 +240,8 @@ export class EdgeCacheClear {
       edgeLog.warn(`Not purging a malformed path (${String(routePath).length} characters)`);
       return false;
     }
-    // Kept exactly, trailing slash included: with `trailingSlash` that is the URL the CDN caches.
+    // Kept exactly, trailing slash included: with `trailingSlash`, the CDN
+    // caches the URL with its trailing slash.
     const normalizedPath = withLeadingSlash(routePath);
     const pathSegment = normalizedPath === '/' ? '/' : normalizedPath.substring(1);
     // Double-encode because the edge-cache-clearer expects URL-encoded values.

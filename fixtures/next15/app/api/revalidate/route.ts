@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath, revalidateTag } from 'next/cache';
 
-// Next.js 15 signature: revalidateTag(tag) with no cacheLife profile.
-// ?tag=<tag> runs revalidateTag(tag); ?path=<path>[&type=layout|page] runs revalidatePath.
+// Next.js 15 signature is revalidateTag(tag), with no cacheLife profile.
+// ?tag=<tag> runs revalidateTag(tag).
+// ?path=<path>[&type=layout|page] runs revalidatePath.
 export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const tag = url.searchParams.get('tag');

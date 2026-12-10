@@ -33,10 +33,10 @@ type StorageModule = typeof import('@google-cloud/storage');
 let storageModule: Promise<StorageModule> | null = null;
 
 /**
- * `@google-cloud/storage`, loaded the first time a GCS bucket is needed rather than imported at module
- * top level. Next.js 16.4 bundles `config.cacheHandler` into Node middleware, so a static import puts
- * the library in every middleware bundle, and with `experimental.turbopackModuleFragments` its
- * evaluation there throws (SITE-6759). Behind `import()` it stays out of the static graph.
+ * `@google-cloud/storage`, loaded on first use, not imported at module top
+ * level. Next.js 16.4 bundles `config.cacheHandler` into Node middleware, and
+ * with `experimental.turbopackModuleFragments` evaluating the library there
+ * throws. Behind `import()`, the library stays out of the static graph.
  */
 function loadStorageModule(): Promise<StorageModule> {
   storageModule ??= import('@google-cloud/storage');
@@ -76,9 +76,11 @@ function createTagsStorage(mod: StorageModule): Storage {
 let endpointLogged = false;
 
 /**
- * CACHE_GCS_API_ENDPOINT points the clients at a GCS emulator, for tests (STORAGE_EMULATOR_HOST can't:
- * the library builds API and upload URLs from it differently). The library sends requests to a custom
- * endpoint without credentials, so the setting is ignored on Cloud Run (K_SERVICE is set). Logged once.
+ * CACHE_GCS_API_ENDPOINT points the clients at a GCS emulator, for tests
+ * (STORAGE_EMULATOR_HOST can't: the library builds API and upload URLs
+ * differently from STORAGE_EMULATOR_HOST). The library sends requests to a
+ * custom endpoint without credentials, so the setting is ignored on Cloud Run
+ * (K_SERVICE is set). Logged once.
  */
 function endpointOptions(): { apiEndpoint?: string } {
   const apiEndpoint = process.env.CACHE_GCS_API_ENDPOINT?.trim();

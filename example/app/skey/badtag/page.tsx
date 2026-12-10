@@ -1,4 +1,5 @@
-// Surrogate-Key integration tests: a tag with a space can't be a key, so keys mode must not let the CDN store the page.
+// A page for the Surrogate-Key integration tests. A tag with a space can't be
+// a key, so keys mode must not let the CDN store the page.
 import { unstable_cache } from 'next/cache';
 
 export const revalidate = 60;

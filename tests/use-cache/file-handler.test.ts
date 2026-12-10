@@ -4,7 +4,6 @@ import * as path from 'path';
 import { UseCacheFileHandler } from '../../src/handlers/use-cache/file.js';
 import type { UseCacheEntry } from '../../src/handlers/use-cache/types.js';
 import { streamToBytes } from '../../src/utils/stream-serialization.js';
-// Helper to create a test stream
 function createTestStream(data: Uint8Array): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -14,7 +13,6 @@ function createTestStream(data: Uint8Array): ReadableStream<Uint8Array> {
   });
 }
 
-// Helper to create a test entry
 function createTestEntry(options: Partial<UseCacheEntry> = {}): UseCacheEntry {
   return {
     value: options.value ?? createTestStream(new Uint8Array([1, 2, 3])),
@@ -30,14 +28,12 @@ describe('UseCacheFileHandler', () => {
   const testCacheDir = path.join(process.cwd(), '.next', 'cache', 'use-cache-test');
 
   beforeEach(() => {
-    // Clean up test directory
     if (fs.existsSync(testCacheDir)) {
       fs.rmSync(testCacheDir, { recursive: true, force: true });
     }
   });
 
   afterEach(() => {
-    // Clean up test directory
     if (fs.existsSync(testCacheDir)) {
       fs.rmSync(testCacheDir, { recursive: true, force: true });
     }
@@ -66,11 +62,9 @@ describe('UseCacheFileHandler', () => {
     it('should return cached entry when it exists', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // Set an entry first
       const entry = createTestEntry({ tags: ['tag1'] });
       await handler.set('test-key', Promise.resolve(entry));
 
-      // Get the entry
       const result = await handler.get('test-key', []);
 
       expect(result).not.toBeUndefined();
@@ -83,14 +77,12 @@ describe('UseCacheFileHandler', () => {
     it('should return undefined for expired entries', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // Set an entry with past timestamp and short revalidate
       const entry = createTestEntry({
-        timestamp: Date.now() - 10000, // 10 seconds ago
-        revalidate: 5, // 5 second revalidation
+        timestamp: Date.now() - 10000,
+        revalidate: 5,
       });
       await handler.set('expired-key', Promise.resolve(entry));
 
-      // Get the entry - should be undefined because it's expired
       const result = await handler.get('expired-key', []);
       expect(result).toBeUndefined();
     });
@@ -98,11 +90,10 @@ describe('UseCacheFileHandler', () => {
     it('should return entry that is stale but not expired', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // Set an entry with past timestamp but long expire
       const entry = createTestEntry({
-        timestamp: Date.now() - 10000, // 10 seconds ago
-        revalidate: 5, // 5 second revalidation (stale)
-        expire: 3600, // 1 hour expiration (not expired)
+        timestamp: Date.now() - 10000,
+        revalidate: 5,
+        expire: 3600,
       });
       await handler.set('stale-key', Promise.resolve(entry));
 
@@ -149,7 +140,6 @@ describe('UseCacheFileHandler', () => {
       const entry = createTestEntry({ tags: ['stored'] });
       await handler.set('stored-key', Promise.resolve(entry));
 
-      // Verify file exists
       const files = fs.readdirSync(testCacheDir);
       expect(files.length).toBeGreaterThan(0);
     });
@@ -157,21 +147,18 @@ describe('UseCacheFileHandler', () => {
     it('should overwrite existing entry', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // Set first entry
       const entry1 = createTestEntry({
         value: createTestStream(new Uint8Array([1])),
         tags: ['first'],
       });
       await handler.set('overwrite-key', Promise.resolve(entry1));
 
-      // Set second entry with same key
       const entry2 = createTestEntry({
         value: createTestStream(new Uint8Array([2])),
         tags: ['second'],
       });
       await handler.set('overwrite-key', Promise.resolve(entry2));
 
-      // Get should return second entry
       const result = await handler.get('overwrite-key', []);
       expect(result!.tags).toEqual(['second']);
 
@@ -197,12 +184,10 @@ describe('UseCacheFileHandler', () => {
     it('should return invalidation timestamp after updateTags', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // First, update tags
       const beforeUpdate = Date.now();
       await handler.updateTags(['expired-tag'], [0]);
       const afterUpdate = Date.now();
 
-      // Get expiration should return a timestamp
       const expiration = await handler.getExpiration(['expired-tag']);
       expect(expiration).toBeGreaterThanOrEqual(beforeUpdate);
       expect(expiration).toBeLessThanOrEqual(afterUpdate);
@@ -211,18 +196,14 @@ describe('UseCacheFileHandler', () => {
     it('should return max timestamp when multiple tags requested', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // Update first tag
       await handler.updateTags(['tag1'], [0]);
       const firstTimestamp = await handler.getExpiration(['tag1']);
 
-      // Wait a bit
       await new Promise((r) => setTimeout(r, 10));
 
-      // Update second tag
       await handler.updateTags(['tag2'], [0]);
       const secondTimestamp = await handler.getExpiration(['tag2']);
 
-      // Get expiration for both should return the max (second)
       const bothExpiration = await handler.getExpiration(['tag1', 'tag2']);
       expect(bothExpiration).toBe(secondTimestamp);
       expect(bothExpiration).toBeGreaterThan(firstTimestamp);
@@ -259,14 +240,11 @@ describe('UseCacheFileHandler', () => {
       const entry = createTestEntry({ tags: ['blog', 'posts'], timestamp: pastTimestamp });
       await handler.set('tagged-key', Promise.resolve(entry));
 
-      // Verify entry exists
       const beforeInvalidation = await handler.get('tagged-key', []);
       expect(beforeInvalidation).not.toBeUndefined();
 
-      // Invalidate by tag
       await handler.updateTags(['blog'], [0]);
 
-      // Entry should now be considered invalid via getExpiration check
       const expiration = await handler.getExpiration(['blog']);
       expect(expiration).toBeGreaterThan(pastTimestamp);
     });
@@ -291,9 +269,8 @@ describe('UseCacheFileHandler', () => {
     });
 
     it('should only update timestamps without triggering CDN clearing', async () => {
-      // CDN path-based purging is handled by the legacy cacheHandler.
-      // The use-cache handler only manages function-level cache staleness
-      // via timestamps — it should NOT make any edge cache clear calls.
+      // The legacy cacheHandler does CDN path purging. This handler only
+      // updates timestamps, so the handler makes no edge cache clear calls.
       const originalEnv = process.env.OUTBOUND_PROXY_ENDPOINT;
       process.env.OUTBOUND_PROXY_ENDPOINT = 'localhost:8080';
 
@@ -304,14 +281,10 @@ describe('UseCacheFileHandler', () => {
 
         await handler.updateTags(['post-123', 'post-list'], [0, 0]);
 
-        // Wait for any potential background calls
         await new Promise((resolve) => setTimeout(resolve, 50));
 
-        // No fetch calls should have been made — use-cache handler
-        // doesn't do CDN clearing
         expect(fetchSpy).not.toHaveBeenCalled();
 
-        // But timestamps should be updated
         const exp = await handler.getExpiration(['post-123']);
         expect(exp).toBeGreaterThan(0);
       } finally {
@@ -327,23 +300,20 @@ describe('UseCacheFileHandler', () => {
     it('should make entries with matching tags expire on next get()', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // Set an entry with a tag, timestamp in the past
       const pastTimestamp = Date.now() - 1000;
       const entry = createTestEntry({
         tags: ['post-123'],
         timestamp: pastTimestamp,
-        revalidate: 86400, // Long revalidate so it wouldn't expire by time alone
+        // Long revalidate: the entry does not expire by time alone.
+        revalidate: 86400,
       });
       await handler.set('cached-func', Promise.resolve(entry));
 
-      // Verify entry exists before invalidation
       const before = await handler.get('cached-func', []);
       expect(before).not.toBeUndefined();
 
-      // Invalidate the tag
       await handler.updateTags(['post-123'], [0]);
 
-      // Entry should now be expired because tag timestamp > entry timestamp
       const after = await handler.get('cached-func', []);
       expect(after).toBeUndefined();
     });
@@ -359,10 +329,8 @@ describe('UseCacheFileHandler', () => {
       });
       await handler.set('unrelated-func', Promise.resolve(entry));
 
-      // Invalidate a different tag
       await handler.updateTags(['post-123'], [0]);
 
-      // Entry with post-456 should still be valid
       const result = await handler.get('unrelated-func', []);
       expect(result).not.toBeUndefined();
     });
@@ -372,7 +340,6 @@ describe('UseCacheFileHandler', () => {
 
       await handler.updateTags(['post-789'], [0]);
 
-      // Read the _tags.json file directly
       const tagsFile = path.join(testCacheDir, '_tags.json');
       expect(fs.existsSync(tagsFile)).toBe(true);
 
@@ -418,7 +385,6 @@ describe('UseCacheFileHandler', () => {
     it('should return stats for cached entries', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // Add some entries
       const entry1 = createTestEntry({ tags: ['posts', 'blog'] });
       const entry2 = createTestEntry({ tags: ['users'] });
 
@@ -450,7 +416,6 @@ describe('UseCacheFileHandler', () => {
     it('should not include expired entries in stats', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      // Add expired entry
       const expiredEntry = createTestEntry({
         tags: ['expired'],
         timestamp: Date.now() - 10000,
@@ -458,7 +423,6 @@ describe('UseCacheFileHandler', () => {
       });
       await handler.set('expired-key', Promise.resolve(expiredEntry));
 
-      // Add valid entry
       const validEntry = createTestEntry({ tags: ['valid'] });
       await handler.set('valid-key', Promise.resolve(validEntry));
 

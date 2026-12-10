@@ -1,4 +1,5 @@
-// getStaticProps answering with a redirect: Next stores the entry as kind REDIRECT.
+// getStaticProps returns a redirect, and Next stores the entry as kind
+// REDIRECT.
 export async function getStaticPaths() {
   return { paths: [], fallback: 'blocking' };
 }

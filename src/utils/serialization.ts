@@ -32,7 +32,7 @@ export function serializeForStorage(data: CacheData): SerializedCacheData {
 
 /**
  * Deserializes cache data from JSON storage.
- * Converts base64 strings back to Buffers and serialized Maps back to Map objects.
+ * Converts base64 strings back to Buffers and serialized Maps back to Maps.
  */
 export function deserializeFromStorage(data: SerializedCacheData): CacheData {
   const deserialized: CacheData = {};
@@ -67,22 +67,19 @@ function isValidCacheEntry(entry: unknown): boolean {
 function serializeValue(value: Record<string, unknown>): SerializableValue {
   const serializedValue: Record<string, unknown> = { ...value };
 
-  // Convert body Buffer to base64 string for storage
   if (isBuffer(serializedValue.body)) {
     serializedValue.body = bufferToSerializable(serializedValue.body as Buffer);
   }
 
-  // Handle rscData if it's a Buffer
   if (isBuffer(serializedValue.rscData)) {
     serializedValue.rscData = bufferToSerializable(serializedValue.rscData as Buffer);
   }
 
-  // Convert the image optimizer cache's buffer (kind: 'IMAGE') to base64 for storage
+  // The image optimizer cache's buffer (kind: 'IMAGE').
   if (isBuffer(serializedValue.buffer)) {
     serializedValue.buffer = bufferToSerializable(serializedValue.buffer as Buffer);
   }
 
-  // Handle segmentData if it's a Map with Buffers
   if (serializedValue.segmentData instanceof Map) {
     serializedValue.segmentData = mapToSerializable(serializedValue.segmentData);
   }
@@ -93,22 +90,19 @@ function serializeValue(value: Record<string, unknown>): SerializableValue {
 function deserializeValue(value: Record<string, unknown>): Record<string, unknown> {
   const deserializedValue: Record<string, unknown> = { ...value };
 
-  // Convert base64 string back to Buffer for body
   if (isSerializedBuffer(deserializedValue.body)) {
     deserializedValue.body = serializableToBuffer(deserializedValue.body as SerializedBuffer);
   }
 
-  // Convert base64 string back to Buffer for rscData
   if (isSerializedBuffer(deserializedValue.rscData)) {
     deserializedValue.rscData = serializableToBuffer(deserializedValue.rscData as SerializedBuffer);
   }
 
-  // Convert the image optimizer cache's buffer back from base64
+  // The image optimizer cache's buffer (kind: 'IMAGE').
   if (isSerializedBuffer(deserializedValue.buffer)) {
     deserializedValue.buffer = serializableToBuffer(deserializedValue.buffer as SerializedBuffer);
   }
 
-  // Convert serialized Map back to Map with Buffers
   if (isSerializedMap(deserializedValue.segmentData)) {
     deserializedValue.segmentData = serializableToMap(deserializedValue.segmentData as SerializedMap);
   }

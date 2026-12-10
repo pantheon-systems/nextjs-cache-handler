@@ -14,7 +14,7 @@ vi.mock('@google-cloud/storage', () => ({
   RETRYABLE_ERR_FN_DEFAULT: () => false,
 }));
 
-// A real build ID: with a fallback-* generation the build check does nothing.
+// Use a real build ID. With a fallback-* generation the build check is a no-op.
 vi.mock('../../src/utils/build-detection.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/utils/build-detection.js')>()),
   getCacheGenerationId: () => 'test-build',
@@ -32,7 +32,8 @@ import {
   InMemoryUseCacheTagStore,
 } from '../../src/stores/memory.js';
 
-// The handlers take their stores through the constructor; Next.js passes none, so they default to GCS.
+// The handlers take their stores through the constructor. Next.js passes
+// no stores, so the handlers default to GCS.
 describe('handlers with injected stores', () => {
   let serverDistDir: string;
 

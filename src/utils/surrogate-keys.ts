@@ -1,20 +1,21 @@
 /**
- * Puts each response's Next.js cache tags in a `Surrogate-Key` header, so the CDN can purge
- * by tag. On unless CACHE_SURROGATE_KEYS=off, read per request. A cacheable response that carries
- * no Next.js tags, such as a route handler or getServerSideProps page that sets its own s-maxage,
- * gets the path and layout tags Next.js gives an App Router response for its URL, so
- * revalidatePath() reaches it. Also keeps stale responses out of the CDN with CACHE_STALE_NO_CDN=on.
+ * Puts each response's Next.js cache tags in a `Surrogate-Key` header so the
+ * CDN can purge by tag. On unless CACHE_SURROGATE_KEYS=off, read per request.
+ * A cacheable response with no Next.js tags (a route handler or
+ * getServerSideProps page with its own s-maxage) gets the path and layout tags
+ * Next.js gives an App Router response, so revalidatePath() reaches it.
+ * CACHE_STALE_NO_CDN=on also keeps stale responses out of the CDN.
  *
- * Node publishes `http.server.request.start` synchronously before it calls the server's
+ * Node publishes `http.server.request.start` synchronously before calling the
  * request listener. The subscriber opens a per-request context there with
- * AsyncLocalStorage.enterWith, so the handler's get()/set() calls for that request can
- * record tags into it, and wraps the response's writeHead to set the header.
+ * AsyncLocalStorage.enterWith, so get()/set() calls for that request can
+ * record tags, and wraps the response's writeHead to set the header.
  *
- * Known gap: the subscriber exists only once this module is loaded, so requests that
- * start before Next loads the cache handler get no header. Preloading this module with
- * NODE_OPTIONS=--import closes it. As a backstop in keys-only purge mode, writeHead is also
- * wrapped on ServerResponse.prototype and on the responses in flight when this module loads,
- * and a cacheable one is sent as `private, no-store`.
+ * Known gap: requests that start before Next loads the cache handler get no
+ * header. Preloading this module with NODE_OPTIONS=--import closes the gap.
+ * To cover the gap in keys-only purge mode, writeHead is also wrapped on
+ * ServerResponse.prototype and on responses in flight at load, and a
+ * cacheable response is sent as `private, no-store`.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import diagnosticsChannel from 'node:diagnostics_channel';
@@ -29,9 +30,10 @@ const log = createLogger('SurrogateKeys');
 const CHANNEL = 'http.server.request.start';
 const HEADER = 'Surrogate-Key';
 /**
- * Heap the pathname → keys map for shared renders may use per process. An entry is needed only while a
- * render is shared, so this holds about 145 entries of the largest size, over 3 times the 40 requests
- * Cloud Run sends an instance at once.
+ * Heap the map from pathname to keys for shared renders may use per process.
+ * An entry is needed only while a render is shared, so this holds about 145
+ * entries of the largest size, over 3 times the 40 requests Cloud Run sends
+ * an instance at once.
  */
 const RECENT_MAX_BYTES = 4 * 1024 * 1024;
 /** V8 heap measured for one entry beyond its characters (Map slot, object, keys array), rounded up... */
@@ -39,8 +41,8 @@ const ENTRY_OVERHEAD_BYTES = 350;
 /** ...and for each key beyond its characters (string header, array slot). */
 const KEY_OVERHEAD_BYTES = 48;
 /**
- * Heap the key → last-sent-time map may use per process, for purges of revalidations made by other
- * processes: about 38,000 keys of 30 characters.
+ * Heap the map from key to last-sent time may use per process, for purges of
+ * revalidations made by other processes: about 38,000 keys of 30 characters.
  */
 const SENT_KEYS_MAX_BYTES = 4 * 1024 * 1024;
 /** V8 heap measured for one entry of that map beyond its key's characters (73 bytes), rounded up. */
@@ -50,9 +52,10 @@ const MAX_REMEMBERED_PATH_LENGTH = 2048;
 /** Longest tag kept; Next.js's own limit for a tag (NEXT_CACHE_TAG_MAX_LENGTH). */
 const MAX_TAG_LENGTH = 256;
 /**
- * Cloud Run drops a response header line over 8,192 bytes. On Pantheon the header reaches the CDN with each key
- * as a 20-character hash plus a space and up to 4 keys added, so at most 389 keys fit, 385 from the app. Over
- * 389, the CDN stores the page without keys, and a purge can't remove the page.
+ * Cloud Run drops a response header line over 8,192 bytes. On Pantheon the
+ * header reaches the CDN with each key as a 20-character hash plus a space,
+ * and up to 4 keys are added, so at most 389 keys fit, 385 from the app. Over
+ * 389, the CDN stores the page without keys and a purge can't remove it.
  */
 export const SURROGATE_KEYS_CEILING = 385;
 export const DEFAULT_SURROGATE_KEYS_MAX = 380;
@@ -120,7 +123,10 @@ interface CaptureState {
   captured: WeakSet<ServerResponse>;
   /** Responses already in flight at load whose writeHead was wrapped. */
   inFlight: WeakSet<ServerResponse>;
-  /** ServerResponse.prototype.writeHead before the boot-gap wrapper, while it is installed. */
+  /**
+   * ServerResponse.prototype.writeHead before the boot-gap wrapper, while the
+   * wrapper is installed.
+   */
   originalWriteHead: ServerResponse['writeHead'] | null;
   /** Paths warned about in the current interval, and when the interval started. */
   warned: { since: number; paths: Set<string> };
@@ -169,9 +175,11 @@ function isKeysOnlyPurge(): boolean {
 }
 
 /**
- * Remembers that a response the CDN may store went out carrying `keys` at `at`, so a revalidation this
- * process learns of later is purged by key only where it sent one. Called for each such response in the
- * `both` and `keys` purge modes. The least recently sent keys are forgotten first.
+ * Remembers that a response the CDN may store went out carrying `keys` at
+ * `at`, so a revalidation this process learns of later is purged by key only
+ * where this process has sent a response with the same key. Called for each
+ * such response in the `both` and `keys` purge modes. The least recently sent
+ * keys are forgotten first.
  * @internal
  */
 export function rememberSentKeys(keys: readonly string[], at: number = Date.now()): void {
@@ -220,7 +228,7 @@ export function getSurrogateKeyMetrics(): SurrogateKeyMetrics {
 
 /**
  * Logs one JSON line with the counts since the last one, for Grafana Loki or Cloud Logging,
- * and starts a new count. Nothing is logged when nothing happened.
+ * and starts a new count. A line is not logged when nothing happened.
  */
 export function flushSurrogateKeyMetrics(): SurrogateKeyMetrics | null {
   const state = getState();
@@ -305,12 +313,13 @@ export function pagesRouterTags(pagePath: string): string[] {
 }
 
 /**
- * Keys for a URL, for a response that carries no Next tags: the tags Next gives an App Router response for its
- * URL (getDerivedTags in next/dist/server/lib/implicit-tags.js), which are `_N_T_/layout`, a layout tag for each
- * path segment and `_N_T_<path>`, plus `_N_T_<path>/page`. revalidatePath(path), revalidatePath(path, 'page'),
- * and revalidatePath(prefix, 'layout') for the path or any prefix of it then reach the response. Next does not
- * give a URL a `/page` tag; it is added so revalidatePath(path, 'page') reaches the response, as it did in
- * paths mode. Tags spelled with a dynamic segment (`/blog/[slug]/page`) come from routeFileTags.
+ * Keys for a URL, for a response with no Next tags: the tags Next gives an App
+ * Router response for its URL (getDerivedTags in
+ * next/dist/server/lib/implicit-tags.js): `_N_T_/layout`, a layout tag for
+ * each path segment and `_N_T_<path>`. Also `_N_T_<path>/page`, which Next
+ * does not give a URL, so revalidatePath(path, 'page') reaches the response,
+ * as in paths mode. Tags with a dynamic segment (`/blog/[slug]/page`)
+ * come from routeFileTags.
  */
 export function pathTags(pathname: string): string[] {
   const path = encodeHeaderSafe(safeDecode(pathname).replace(/\/+$/, '')) || '/';
@@ -365,7 +374,7 @@ interface NextRequestMeta {
 /**
  * The route file that served the request and, after a rewrite, the path it was rewritten to, from Next's
  * request metadata. Undefined when the request has no metadata: not served by Next, or a Next version that
- * keeps it elsewhere.
+ * keeps the metadata elsewhere.
  */
 function nextRouteOf(request: IncomingMessage): { page?: string; rewrittenPathname?: string } | undefined {
   const meta = (request as unknown as Record<symbol, NextRequestMeta | undefined>)[NEXT_REQUEST_META];
@@ -381,8 +390,9 @@ function nextRouteOf(request: IncomingMessage): { page?: string; rewrittenPathna
 }
 
 /**
- * Keys for a response with no Next tags: those of the URL the visitor requested, those of the path a rewrite
- * sent it to (Next 16), and those of the App Router route file that served it.
+ * Keys for a response with no Next tags: those of the URL the visitor
+ * requested, those of the path a rewrite sent the request to (Next 16), and
+ * those of the App Router route file that served the request.
  */
 function untaggedResponseTags(request: IncomingMessage, pathname: string): string[] {
   const tags = pathTags(revalidationPath(pathname));
@@ -526,7 +536,8 @@ function isImageOptimizerPath(pathname: string): boolean {
 
 /**
  * Whether Next served the response through its response cache (a prerendered or ISR page or route handler),
- * which sends x-nextjs-cache. Such a response can carry data tags; one without it never touched the cache.
+ * which sends x-nextjs-cache. Such a response can carry data tags; a response
+ * without x-nextjs-cache never touched the cache.
  */
 function fromResponseCache(response: ServerResponse, args: unknown[]): boolean {
   return headerOf(response, args, 'x-nextjs-cache') !== undefined;
@@ -577,7 +588,10 @@ function heapEstimate(pathname: string, captured: CapturedKeys): number {
   return bytes;
 }
 
-/** Replaces a header on the response and in writeHead's own headers argument, if it has one. */
+/**
+ * Replaces a header on the response and in the headers writeHead was called
+ * with, if any.
+ */
 function replaceHeader(response: ServerResponse, args: unknown[], header: string, value: string): void {
   response.setHeader(header, value);
   const lower = header.toLowerCase();
@@ -661,13 +675,15 @@ function setSurrogateKey(
   context.rememberable = status < 400;
   // A request that shared another request's render recorded no tags itself.
   const captured = capturedKeys(pathname, context) ?? getState().recent.get(pathname);
-  // The app's own keys make a response purgeable as much as captured tags do, on any route.
+  // The app's own keys make a response purgeable on any route, like captured
+  // tags.
   const appKeys = appSurrogateKeys(response, args);
-  // Not from Next's response cache (no x-nextjs-cache), such as a route handler, API route or getServerSideProps
-  // page that set its own s-maxage: it has no Next tags, so it gets the keys Next would give it for its URL, its
-  // rewrite destination and its route file, and revalidatePath() of any of them purges it. A response from the
-  // cache with no tags recorded here (a shared render, or Next 15 recording tags after the headers) may have data
-  // tags, so it does not.
+  // Not from Next's response cache (no x-nextjs-cache), such as a route
+  // handler or getServerSideProps page with its own s-maxage: it gets the keys
+  // Next would give its URL, rewrite destination and route file. A cached
+  // response with no tags recorded here (a shared render, or Next 15 recording
+  // tags after the headers) may have data tags, so the URL, rewrite and
+  // route-file keys are not added to it.
   const untagged = !captured?.keys.length && !captured?.dropped;
   const derived =
     untagged && !fromResponseCache(response, args) && !hasNoTagsByDesign(pathname)
@@ -774,7 +790,8 @@ function headerOf(response: ServerResponse, args: unknown[], name: string): stri
 /**
  * CACHE_STALE_NO_CDN=on: a stale entry Next serves while it regenerates (x-nextjs-cache: STALE)
  * goes out as `public, max-age=0, must-revalidate`, so the CDN never stores a page already
- * known to be stale, as Netlify does. Off by default: it raises origin load for SWR pages.
+ * known to be stale. Netlify keeps stale pages out of its CDN too. Off by
+ * default: keeping stale pages out of the CDN raises origin load for SWR pages.
  */
 function keepStaleOutOfCdn(response: ServerResponse, args: unknown[]): void {
   if (
@@ -791,7 +808,7 @@ function keepStaleOutOfCdn(response: ServerResponse, args: unknown[]): void {
   log.debug(`${pathnameOf(response.req)}: stale response kept out of the CDN`);
 }
 
-/** Boot-gap backstop: a response whose request started before the subscriber existed. */
+/** Boot gap: a response whose request started before the subscriber existed. */
 function onUncapturedWriteHead(response: ServerResponse, args: unknown[]): void {
   if (
     !isSurrogateKeyCaptureEnabled() ||
@@ -858,7 +875,8 @@ function wrapPrototypeWriteHead(state: CaptureState): void {
 
 /**
  * Subscribes to the request-start channel once per process. The switch is checked per
- * request, so a module preloaded before CACHE_SURROGATE_KEYS is set still captures once it is.
+ * request, so a module preloaded before CACHE_SURROGATE_KEYS is set still
+ * captures requests that start after the switch is set.
  */
 export function installSurrogateKeyCapture(): void {
   const state = getState();

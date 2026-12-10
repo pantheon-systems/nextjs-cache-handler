@@ -127,7 +127,7 @@ export async function getBlogPost(slug: string): Promise<BlogPost | null> {
   try {
     console.log(`[API] Fetching blog post: ${slug}`);
 
-    // First get all posts to find the one with matching slug
+    // First get all posts to find the post with a matching slug
     const allPosts = await getBlogPosts();
     const post = allPosts.find(p => p.slug === slug);
 

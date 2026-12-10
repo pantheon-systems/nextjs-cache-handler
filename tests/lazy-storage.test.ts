@@ -5,9 +5,9 @@ import { fileURLToPath } from 'url';
 
 // Next.js 16.4 bundles `config.cacheHandler` into Node middleware. A top-level
 // import of @google-cloud/storage puts the library in every middleware bundle,
-// and with `experimental.turbopackModuleFragments` its evaluation there throws
-// "Cannot access '<x>' before initialization" (SITE-6759). The library must load
-// only when a GCS bucket is first needed.
+// and with `experimental.turbopackModuleFragments` the library's evaluation
+// there throws "Cannot access '<x>' before initialization". The library must
+// load only when a GCS bucket is first needed.
 
 const storageLoads = vi.hoisted(() => ({ modules: 0, clients: 0 }));
 
@@ -34,7 +34,7 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe('@google-cloud/storage is loaded lazily', () => {
-  it('no source file imports it as a value', () => {
+  it('source files do not import @google-cloud/storage as a value', () => {
     for (const file of sourceFiles(srcDir)) {
       const code = fs
         .readFileSync(file, 'utf-8')
@@ -50,7 +50,7 @@ describe('@google-cloud/storage is loaded lazily', () => {
     }
   });
 
-  it('importing the Node entry does not load it; the first bucket does, once', async () => {
+  it('importing the Node entry does not load the library; the first bucket loads the library once', async () => {
     await import('../src/index.js');
     expect(storageLoads.modules).toBe(0);
 

@@ -428,7 +428,7 @@ describe('surrogate-keys capture', () => {
     );
   });
 
-  it('records the other lists when one cannot be read, and never throws', async () => {
+  it('records the other lists when one list cannot be read, and never throws', async () => {
     const broken = {
       [Symbol.iterator](): Iterator<string> {
         throw new Error('broken entry');
@@ -740,7 +740,7 @@ describe('surrogate-keys capture', () => {
     }
   });
 
-  it("tags a response with a 'use cache' entry's tags when it is stored and when it is read", async () => {
+  it("tags a response with a 'use cache' entry's tags when the entry is stored and when the entry is read", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-use-cache-'));
     try {
       const handler = new UseCacheFileHandler({ cacheDir: dir });
@@ -795,7 +795,8 @@ describe('surrogate-keys capture', () => {
         // 50 tags of 200 characters: under the key cap, about 10 KB joined.
         recordResponseTags(Array.from({ length: 50 }, (_, i) => `t${String(i).padStart(2, '0')}`.padEnd(200, 'x')));
       }
-      // Pages come through Next's response cache, which sends x-nextjs-cache; /api/data does not.
+      // Pages come through Next's response cache, which sends
+      // x-nextjs-cache; /api/data does not come through that cache.
       if (req.url?.startsWith('/page-') || req.url === '/follower') {
         res.setHeader('x-nextjs-cache', req.url === '/follower' ? 'HIT' : 'MISS');
       }
@@ -973,7 +974,7 @@ describe('surrogate-keys capture', () => {
       });
     });
 
-    it('leaves basePath out of the keys, as revalidatePath does', async () => {
+    it('leaves basePath out of the keys, as revalidatePath leaves basePath out', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-basepath-'));
       fs.mkdirSync(path.join(dir, '.next'));
@@ -1192,8 +1193,9 @@ describe('surrogate-keys capture', () => {
 
   describe('keys from Next.js request metadata, for responses without Next tags', () => {
     const NEXT_REQUEST_META = Symbol.for('NextInternalRequestMeta');
-    // The metadata Next sets on the request, by URL: the route file that served it and, after a rewrite (Next 16),
-    // the path it was rewritten to.
+    // The metadata Next sets on the request, by URL: the route file that
+    // served the request and, after a rewrite (Next 16), the path the
+    // request was rewritten to.
     const routes: Record<string, { page?: string; rewrittenPathname?: string } | null> = {
       '/api/products/7': { page: '/api/products/[id]/route' },
       '/deals/7': { page: '/api/products/[id]/route', rewrittenPathname: '/api/products/7' },
@@ -1281,7 +1283,8 @@ describe('surrogate-keys capture', () => {
       await withServer(server, async (base) => {
         await surrogateKey(`${base}/api/products/1`);
         const first = sentKeysSizeForTests();
-        // Each further URL of the route adds its own layout, path and /page keys; the rest it shares.
+        // Each further URL of the route adds its own layout, path and
+        // /page keys; the rest the URL shares.
         for (let id = 2; id <= 101; id++) {
           await surrogateKey(`${base}/api/products/${id}`);
         }

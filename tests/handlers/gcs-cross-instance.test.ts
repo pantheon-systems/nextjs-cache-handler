@@ -15,7 +15,7 @@ vi.mock('@google-cloud/storage', () => ({
 }));
 
 // A real build ID: without .next/BUILD_ID in the working directory the
-// generation is a fallback-* value, for which the build check does nothing.
+// generation is a fallback-* value, for which the build check is skipped.
 const generation = vi.hoisted(() => ({ id: 'test-build' }));
 vi.mock('../../src/utils/build-detection.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/utils/build-detection.js')>()),
@@ -294,7 +294,7 @@ describe('GcsCacheHandler across instances', () => {
       });
       await new Promise((r) => setTimeout(r, SECOND_PURGE_MS));
       expect(pathPurges()).toEqual(['/tags', '/tags']);
-      // Never before every instance can have applied it.
+      // Never before every instance can have applied the revalidation.
       expect(secondAt - resolvedAt).toBeGreaterThanOrEqual(APPLY_DELAY_MS);
     });
 
@@ -362,7 +362,8 @@ describe('GcsCacheHandler across instances', () => {
     it('batches revalidations arriving within the window into one write', async () => {
       const handler = newHandler();
       const first = handler.revalidateTag('inventory');
-      await new Promise((r) => setTimeout(r, 100)); // another request, 100 ms later
+      // Another request, 100ms later.
+      await new Promise((r) => setTimeout(r, 100));
       const second = handler.revalidateTag(['stations', 'stations:london'], { expire: 0 });
       await Promise.all([first, second]);
 
@@ -382,7 +383,8 @@ describe('GcsCacheHandler across instances', () => {
       await settle();
       vi.mocked(fetch).mockClear(); // the ISR purge from storing it
     };
-    const nextRefresh = () => new Promise((r) => setTimeout(r, 150)); // past the 100 ms test interval
+    // Past the 100ms test interval.
+    const nextRefresh = () => new Promise((r) => setTimeout(r, 150));
 
     it('purges the pages of a tag another instance revalidated once this one learns of it', async () => {
       await storePage();
@@ -451,7 +453,10 @@ describe('GcsCacheHandler across instances', () => {
         vi.restoreAllMocks();
       });
 
-      /** Another instance revalidates `inventory` while this one serves the page; this one then learns of it. */
+      /**
+       * Another instance revalidates `inventory` while this instance serves
+       * the page; this instance then learns of the revalidation.
+       */
       const learn = async (sentKeys: () => void) => {
         await storePage();
         await newHandler().get(tagsKey, { kind: 'APP_PAGE' } as any); // first read of the store
@@ -882,9 +887,11 @@ describe('GcsCacheHandler across instances', () => {
     });
 
     it('keeps a tags map key whose page another instance caches after the prune lists it', async () => {
-      // The delete pass lists once; the prune's listing is the second. Right after it, another new-build
-      // instance caches `shared`. Its key is already in tags.json (from the previous build), so that
-      // instance's flush does not change tags.json and does not write it.
+      // The delete pass lists once; the prune's listing is the second.
+      // Right after the second listing, another new-build instance caches
+      // `shared`. Its key is already in tags.json (from the previous build),
+      // so that instance's flush does not change tags.json and does not
+      // write tags.json.
       const getFiles = bucket.getFiles.bind(bucket);
       let listings = 0;
       vi.spyOn(bucket, 'getFiles').mockImplementation(async (query) => {
@@ -960,7 +967,8 @@ describe('GcsCacheHandler across instances', () => {
       expect(bucket.objects.has('route-cache-cleanup-removals.json')).toBe(true);
       expect(warn.mock.calls.some(([m]) => String(m).includes('adding back 1 route keys'))).toBe(true);
 
-      // The instance stops with the add-back still queued; a later one finishes the prune.
+      // The instance stops with the add-back still queued; a later instance
+      // finishes the prune.
       resetGcsSharedState();
       resetBuildInvalidationCheck();
       await newHandler().get(old, { kind: 'APP_PAGE' } as any);
@@ -1080,8 +1088,9 @@ describe('GcsCacheHandler across instances', () => {
         });
         await newHandler().get(shared, { kind: 'APP_PAGE' } as any);
 
-        // tags.json writes keep failing, and a fetch entry's update has been waiting longer than the buffer
-        // keeps one. A fetch key, so the prune's removals all queue together and are dropped together.
+        // tags.json writes keep failing, and a fetch entry's update has been
+        // waiting longer than the buffer keeps an update. A fetch key, so the
+        // prune's removals all queue together and are dropped together.
         bucket.failWrites.set(TAGS_MAP, { code: 503, times: 100 });
         const fetched = { kind: 'FETCH', data: { headers: {}, body: '', status: 200, url: '' }, revalidate: 60 };
         await newHandler().set('a1b2c3', fetched as any, { tags: ['nav'], fetchCache: true } as any);

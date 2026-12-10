@@ -53,7 +53,7 @@ export function createCacheHandler(config?: CacheHandlerConfig): typeof FileCach
  * For Next.js 16 cacheHandlers (plural) configuration.
  *
  * Returns the handler class. Next.js's `cacheHandlers` API does NOT call
- * `new` on the value it imports — it calls `.get/.set/...` directly. So in
+ * `new` on the value it imports. It calls `.get/.set/...` directly. So in
  * your handler module you must instantiate the returned class with `new`
  * and export the resulting instance (see example).
  *
@@ -70,7 +70,7 @@ export function createCacheHandler(config?: CacheHandlerConfig): typeof FileCach
  *   type: 'auto', // Auto-detect: GCS if CACHE_BUCKET exists, else file-based
  * });
  *
- * Note the `new` — Next.js calls methods on this export directly
+ * Note the `new`. Next.js calls methods on this export directly
  * and will not instantiate the class for you.
  * export default new UseCacheHandler();
  * ```
@@ -170,7 +170,7 @@ export async function clearEdgeCachePaths(paths: string[]): Promise<CacheClearRe
 
 /**
  * Clear the entire Pantheon edge cache.
- * Use sparingly — prefer clearEdgeCachePaths() for targeted invalidation.
+ * Use sparingly. Prefer clearEdgeCachePaths() for targeted invalidation.
  *
  * Returns null if OUTBOUND_PROXY_ENDPOINT is not configured (local dev).
  */
@@ -187,13 +187,13 @@ export async function clearEdgeCache(): Promise<CacheClearResult | null> {
 /**
  * Write pending tag-mapping updates to GCS now, and send the CDN re-purges
  * still owed for recent revalidations. The GCS handler batches both, and
- * Next.js exits on SIGTERM before the handler can flush. If you set NEXT_MANUAL_SIG_HANDLE and handle SIGTERM
- * yourself, call this before exiting.
+ * Next.js exits on SIGTERM before the handler can flush. If you set
+ * NEXT_MANUAL_SIG_HANDLE and handle SIGTERM yourself, call this before exiting.
  *
  * Call it from process-level code (a custom server), not from code Next.js
  * bundles: a bundled copy of this package has its own, empty buffer registry.
  *
- * Retries a failed write until `timeoutMs` (default 8000 ms): several
+ * Retries a failed write until `timeoutMs` (default 8000ms): several
  * instances shutting down together take turns on the shared object.
  *
  * @returns the number of buffers flushed; 0 for the file handler or when this

@@ -13,9 +13,9 @@ beforeAll(async () => {
   const projectRoot = path.resolve(process.cwd())
   const cacheDir = path.resolve(projectRoot, '.next', 'cache')
 
-  // Defence-in-depth: only ever delete a directory that lives inside the
-  // project's own .next/cache. The path is built from constants, but the
-  // explicit containment check keeps the recursive delete provably scoped.
+  // Only delete a directory inside the project's own .next/cache. The path is
+  // built from constants, but the explicit containment check limits the
+  // recursive delete to the cache directory.
   if (
     cacheDir !== projectRoot &&
     cacheDir.startsWith(projectRoot + path.sep) &&

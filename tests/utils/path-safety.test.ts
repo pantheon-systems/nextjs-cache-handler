@@ -19,13 +19,13 @@ describe('safeJoin', () => {
   });
 
   it('strips directory components from a segment', () => {
-    // basename reduces this to the final component; result stays inside base.
+    // basename keeps only the final component, so the result stays inside base.
     const result = safeJoin(base, 'sub/dir/entry.json');
     expect(result).toBe(path.join(base, 'entry.json'));
     expect(inside(result)).toBe(true);
   });
 
-  // Traversal / degenerate inputs must never escape the base and must never throw.
+  // Traversal and degenerate inputs must stay inside the base and not throw.
   const hostile = ['..', '../..', '../../etc/passwd', 'a/..', '/', '', '.', '/etc/passwd', './', '../'];
 
   for (const seg of hostile) {
@@ -44,7 +44,7 @@ describe('safeJoin', () => {
   }
 
   it('produces distinct fallbacks for distinct degenerate segments', () => {
-    // Defensive: bad inputs should not silently collide onto one file.
+    // Different bad inputs must not map to the same file.
     expect(safeJoin(base, '/')).not.toBe(safeJoin(base, ''));
   });
 });

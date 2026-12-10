@@ -1,4 +1,5 @@
-// A dynamic route handler reached through rewrites (next.config and middleware): no cache entry, so no tags.
+// A dynamic route handler reached through rewrites (next.config and
+// middleware). A route handler with no cache entry has no tags.
 export const dynamic = 'force-dynamic';
 
 export async function GET() {

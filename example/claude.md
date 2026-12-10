@@ -20,7 +20,8 @@ example/
 
 - `cache-handler.mjs` imports `createCacheHandler` from the package and exports a configured handler
 - `next.config.mjs` sets `cacheHandler` to point to `cache-handler.mjs` and disables in-memory caching
-- The handler auto-detects: uses GCS when `CACHE_BUCKET` is set, otherwise file-based
+- The handler auto-detects the storage type. The handler uses GCS when
+  `CACHE_BUCKET` is set, otherwise file-based
 
 ### Environment Variables
 

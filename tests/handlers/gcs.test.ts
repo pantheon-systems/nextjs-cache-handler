@@ -19,7 +19,6 @@ const storageConstructorOptions: unknown[] = [];
 
 // Mock must be defined with factory - hoisted to top
 vi.mock('@google-cloud/storage', () => {
-  // Create mock Storage class inside factory
   return {
     Storage: function Storage(options?: unknown) {
       storageConstructorOptions.push(options);
@@ -34,7 +33,7 @@ vi.mock('@google-cloud/storage', () => {
 });
 
 // A real build ID: without .next/BUILD_ID in the working directory the
-// generation is a fallback-* value, for which the build check does nothing.
+// generation is a fallback-* value, for which the build check is skipped.
 vi.mock('../../src/utils/build-detection.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/utils/build-detection.js')>()),
   getCacheGenerationId: () => 'test-build',
@@ -53,9 +52,9 @@ import { resetBuildInvalidationCheck } from '../../src/handlers/base.js';
 import { DEFAULT_TAGS_FLUSH_INTERVAL_MS } from '../../src/utils/tags-buffer.js';
 
 /**
- * A clean-up job object that keeps what is written to it (the shared mockFile
- * returns build meta for every key), so a new build's job can be read back,
- * and no tags map.
+ * A clean-up job object that keeps what is written to it, so a new build's
+ * job can be read back, and has no tags map. (The shared mockFile returns
+ * build meta for every key.)
  */
 function statefulCleanupJob() {
   let data: string | null = null;
@@ -79,7 +78,7 @@ function statefulCleanupJob() {
       data = null;
     }),
   };
-  // No tags map, so the clean-up's prune does not find any keys to remove.
+  // The job has no tags map, so the clean-up's prune finds no keys to remove.
   const noTagsMap = { ...mockFile, getMetadata: vi.fn(async () => Promise.reject(notFound())) };
   mockBucket.file.mockImplementation(((key: string) =>
     key.endsWith('route-cache-cleanup.json') ? file : key.endsWith('tags/tags.json') ? noTagsMap : mockFile) as any);
@@ -94,7 +93,6 @@ function tagsMappingSaves() {
   });
 }
 
-// Mock fetch for edge cache
 vi.stubGlobal('fetch', vi.fn());
 
 // Written for paths mode, the default before keys. Keys mode is set where a test needs it.
@@ -119,7 +117,6 @@ describe('GcsCacheHandler', () => {
     vi.clearAllMocks();
     resetGcsSharedState();
 
-    // Reset mock implementations
     mockFile.exists.mockResolvedValue([false]);
     mockFile.save.mockResolvedValue(undefined);
     mockFile.getMetadata.mockResolvedValue([{ generation: '1' }]);
@@ -160,7 +157,6 @@ describe('GcsCacheHandler', () => {
       mockFile.download.mockResolvedValue([Buffer.from(JSON.stringify({ buildId: 'test-build', timestamp: 1 }))]);
       new GcsCacheHandler({} as any);
 
-      // Wait for async initialization
       await new Promise((r) => setTimeout(r, 10));
 
       // The first flush creates the object with an ifGenerationMatch: 0 precondition instead.
@@ -351,7 +347,6 @@ describe('GcsCacheHandler', () => {
       const handler = new GcsCacheHandler({} as any);
       await handler.set('/blogs/my-post', { kind: 'APP_PAGE' as const } as any, { tags: [] });
 
-      // Wait for background edge cache clear
       await new Promise((r) => setTimeout(r, 50));
 
       // Verify edge cache was cleared for the route path (double-encoded)
@@ -409,16 +404,14 @@ describe('GcsCacheHandler', () => {
       // Wait to ensure no edge cache clear happens
       await new Promise((r) => setTimeout(r, 50));
 
-      // No fetch calls for edge cache clearing
       expect(fetch).not.toHaveBeenCalled();
     });
   });
 
   describe('revalidateTag', () => {
     // Staleness is tracked via Next's shared tagsManifest, not by deleting the
-    // stored entry — Next needs the last-good value to still be gettable so it
-    // can serve it once while revalidating in the background (see base.ts's
-    // revalidateTag for the full rationale).
+    // stored entry, so Next can serve the last-good value once while it
+    // revalidates (see revalidateTag in base.ts).
     it('should not delete cache entries with matching tag', async () => {
       // Setup: tags mapping with entries
       const tagsMapping = { posts: ['key1', 'key2'] };
@@ -451,7 +444,6 @@ describe('GcsCacheHandler', () => {
       const handler = new GcsCacheHandler({} as any);
       await handler.revalidateTag('posts');
 
-      // Wait for background edge cache clear
       await new Promise((r) => setTimeout(r, 50));
 
       expect(fetch).toHaveBeenCalled();
@@ -787,7 +779,6 @@ describe('GCS clearSharedCache', () => {
 
     await clearSharedCache();
 
-    // Wait for background edge cache clear
     await new Promise((r) => setTimeout(r, 50));
 
     expect(fetch).toHaveBeenCalled();
@@ -865,7 +856,7 @@ describe('GcsCacheHandler tags mapping writes', () => {
     await setWithTags(handler, 'key1', ['posts']);
     await vi.advanceTimersByTimeAsync(DEFAULT_TAGS_FLUSH_INTERVAL_MS + 100);
 
-    // The download is pinned to the generation whose metadata was read.
+    // The download requests the generation whose metadata was read.
     expect(mockBucket.file).toHaveBeenCalledWith('cache/tags/tags.json', { generation: '77' });
     const [, options] = tagsMappingSaves()[0];
     expect(options).toMatchObject({ resumable: false, preconditionOpts: { ifGenerationMatch: '77' } });
@@ -976,7 +967,8 @@ describe('GcsCacheHandler tags mapping writes', () => {
     expect(saves).toHaveLength(1);
     expect(JSON.parse(saves[0][0] as string)).toEqual({ posts: ['key1'] });
 
-    // Nothing pending any more: reports 0 and writes nothing.
+    // Updates are no longer pending: the call reports 0 and does not write
+    // anything.
     expect(await flushGcsTagsMapping()).toBe(0);
     expect(tagsMappingSaves()).toHaveLength(1);
   });
@@ -1103,7 +1095,8 @@ describe('GcsCacheHandler tags mapping writes', () => {
     await setWithTags(handler, 'key1', ['posts']);
     await vi.advanceTimersByTimeAsync(DEFAULT_TAGS_FLUSH_INTERVAL_MS + 100);
 
-    // No write of a pending-only mapping; the update stays queued for the retry.
+    // A pending-only mapping is not written; the update stays queued for the
+    // retry.
     expect(tagsMappingSaves()).toHaveLength(0);
     mockFile.getMetadata.mockResolvedValue([{ generation: '1' }]);
     await vi.advanceTimersByTimeAsync(DEFAULT_TAGS_FLUSH_INTERVAL_MS * 2 + 100);
