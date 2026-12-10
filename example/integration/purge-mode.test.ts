@@ -197,9 +197,15 @@ describeWithEmulator('CACHE_PURGE_MODE: what reaches the purge endpoint', () => 
     itWithOnDemandPages('purges revalidateTag of a tag the app set, and again once every instance has applied it', async () => {
       const page = '/skey/tagged/a'
       await get(`${instance().base}${page}`)
-      // Revalidated only once tags.json lists the page: a revalidation before that write would also
-      // be purged by the write itself (paths and both), which is not what this test counts.
-      await waitFor('tags.json to list the page', async () => (await tagsMapKeys(instance(), 'skey-posts')).length > 0)
+      // Revalidated only once tags.json lists the page and the write's own check has run. After
+      // each write the handler reads the stored revalidations and purges by path any page whose
+      // tag was revalidated around when it was added (paths and both), so a revalidation stored
+      // before that read is purged a third time, which is not what this test counts. Keys mode
+      // makes no such purge, so it doesn't wait.
+      if (mode !== 'keys') {
+        await waitFor('tags.json to list the page', async () => (await tagsMapKeys(instance(), 'skey-posts')).length > 0)
+        await sleep(1000)
+      }
 
       const { paths, keys, full } = await revalidate('tag=skey-posts', 'skey-posts')
 
