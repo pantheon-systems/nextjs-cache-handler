@@ -79,6 +79,12 @@ flowchart LR
   Removing or expiring a GCS entry does not remove the CDN copy made from it. With
   `CACHE_SURROGATE_KEYS=on` the copy carries the entry's tags as keys, so a revalidation's key purge
   removes it; with the switch off, only a path or full purge does.
+- `revalidations.json`, the two build metadata objects and `use-cache/_tags.json` are read and
+  written through the interfaces in `src/stores/types.ts` (`RevalidationStore`, `BuildMetaStore`,
+  `UseCacheTagStore`), implemented over GCS in `src/stores/gcs.ts`. The handlers take other
+  implementations as constructor arguments; the in-memory ones in `src/stores/memory.ts` are for
+  tests, and `tests/stores/contract.ts` is what any implementation must pass. Cache entries,
+  `tags.json` and the route cache clean-up's job object are read and written on GCS directly.
 - `KEY` in an object name is the cache key itself when it has only `[a-zA-Z0-9-]` (fetch and image
   keys) and at most 200 characters. Any other key is sanitized to those characters, cut to fit,
   and suffixed with `_` and a hash of the full key (`src/utils/object-names.ts`), so keys that

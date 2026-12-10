@@ -50,6 +50,11 @@ Revalidations now purge the CDN by key by default, and the tag-to-keys mapping (
 - `[SharedRevalidations] Pruned <n> revalidation(s) older than the previous build` is now `Pruned <n> revalidation(s) older than <ISO time>`.
 - In keys mode, the route cache clean-up's warnings say `tags map left as it is (keys mode)` where they said `tags map pruned`, and `leaving the tags map as it is (keys mode)` where they said `pruning the tags map`.
 
+### Internal refactor
+
+- The shared revalidations (`cache/tags/revalidations.json`), the recorded build (`build-meta.json`, `use-cache/_build-meta.json`) and the `use cache` tag timestamps (`use-cache/_tags.json`) are read and written through store interfaces in `src/stores/`, with a GCS implementation and an in-memory one. The GCS object names, their contents and the requests made for each operation are unchanged. `GcsCacheHandler` takes the stores as an optional second constructor argument, and `UseCacheGcsHandler` as `stores` in its options; Next.js passes neither, so the GCS stores are used.
+- Both handlers now read build metadata the same way. A stored `build-meta.json` of `null` is read as a different build, as the `use cache` handler already read it, where the route handler read it as no build recorded. Any stored value that is not a JSON object logs `Stored build metadata is not a JSON object; treating it as a different build`, which replaces `Stored build metadata is not valid JSON; treating it as a different build`.
+
 ## 0.14.1
 
 ### Fixed
