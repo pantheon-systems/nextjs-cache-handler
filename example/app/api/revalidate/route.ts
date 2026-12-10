@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath, revalidateTag } from 'next/cache';
 
+function sanitizeForLog(value: string | null): string {
+  if (value == null) return '';
+  return value.replace(/[\r\n]+/g, '').replace(/[\x00-\x1F\x7F]/g, '');
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -41,6 +46,8 @@ export async function GET(request: NextRequest) {
   const tag = url.searchParams.get('tag');
   const path = url.searchParams.get('path');
   const type = url.searchParams.get('type');
+  const safeTag = sanitizeForLog(tag);
+  const safePath = sanitizeForLog(path);
 
   if (!tag && !path) {
     return NextResponse.json(
@@ -52,7 +59,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  console.log(`[API] /api/revalidate - Revalidating ${tag ? `cache tag: ${tag}` : `path: ${path}`}`);
+  console.log(`[API] /api/revalidate - Revalidating ${tag ? `cache tag: ${safeTag}` : `path: ${safePath}`}`);
 
   try {
     if (tag) {
