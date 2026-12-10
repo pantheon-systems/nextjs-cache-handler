@@ -8,6 +8,8 @@ Revalidations now purge the CDN by key by default, and the tag-to-keys mapping (
 
 - A response that Next.js served from its response cache with no tags recorded for it is sent as `private, no-store`, as are responses whose tags are over the `Surrogate-Key` limits or not valid as keys. The `[SurrogateKeys] … sent as private, no-store` warning names the path.
 - `revalidatePath('/', 'layout')` purges the `_N_T_/layout` key instead of the whole CDN. Files under `/_next/static/` stay cached, and so does a response whose only keys are the app's own.
+- `revalidatePath()` with a type no longer purges a response that has no Next.js cache entry (a route handler, API route or `getServerSideProps` page that sets its own `s-maxage`) at the URL it names. `paths` purged the URL `/api/products/7` for `revalidatePath('/api/products/7', 'page')`; keys mode purges the key `_N_T_/api/products/7/page`, which that response doesn't carry. Call `revalidatePath('/api/products/7')` without a type, as Next.js recommends for a literal path. `revalidatePath('/api/products', 'layout')` now purges every such response under `/api/products`, where `paths` purged only `/api/products` itself.
+- A page served from the cache through a rewrite (`rewrites` in `next.config`, or middleware) is now purged at the URL the visitor requested when its destination is revalidated, because it carries the destination's tags. `paths` purged only the destination's URL.
 - Switching back to `paths` or `both` later uses a `tags.json` that lacks what was cached in keys mode: purge the whole CDN cache then.
 
 ### Added

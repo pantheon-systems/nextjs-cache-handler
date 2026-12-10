@@ -268,6 +268,31 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       }
     })
 
+    // Rewrites in next.config and middleware. Next.js says to call revalidatePath() with the destination.
+    it('gives a cached page reached through a rewrite the destination’s keys, from its cache entry', async () => {
+      for (const path of ['/skey-alias/isr', '/skey-mw/isr']) {
+        const response = await get(`${server.base}${path}`)
+        expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+        expect(keysOf(response)).toContain('_N_T_/skey/isr')
+        expect(keysOf(response).some((key) => key.includes('skey-alias') || key.includes('skey-mw'))).toBe(false)
+      }
+    })
+
+    it('gives an untagged response reached through a rewrite the keys of the visitor’s URL, not the destination', async () => {
+      const cases: Record<string, string> = {
+        '/skey-alias/rw': '/api/skey-rw/7',
+        '/skey-mw/rw': '/api/skey-rw/7',
+        '/skey-alias/ssr': '/skey-ssr',
+        '/skey-mw/ssr': '/skey-ssr',
+      }
+      for (const [path, destination] of Object.entries(cases)) {
+        const response = await get(`${server.base}${path}`)
+        expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+        expect(keysOf(response)).toEqual(expect.arrayContaining(['_N_T_/layout', `_N_T_${path}`, `_N_T_${path}/layout`]))
+        expect(keysOf(response)).not.toContain(`_N_T_${destination}`)
+      }
+    })
+
     it('keeps a Pages Router notFound and redirect cacheable, with the key for their own path', async () => {
       for (const path of ['/skey-gone/a', '/skey-moved/a']) {
         // Twice: the first request stores the entry, the second reads it.
