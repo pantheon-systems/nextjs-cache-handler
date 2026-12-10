@@ -163,7 +163,7 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     let server: Server
 
     beforeAll(async () => {
-      server = await start(3302, {})
+      server = await start(3302, { CACHE_SURROGATE_KEYS: 'off' })
       await get(`${server.base}/skey/isr?warm=1`)
     })
 
@@ -246,16 +246,25 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       expect(response.headers.get('surrogate-key')).toBeNull()
     })
 
-    it('sends dynamic responses that set their own s-maxage as private, no-store', async () => {
+    it('gives dynamic responses that set their own s-maxage the path and layout keys for their URL', async () => {
       const page = await fetch(`${server.base}/skey-ssr`)
       const buildId = /"buildId":"([\w-]+)"/.exec(await page.text())?.[1]
       expect(buildId).toBeDefined()
-      expect(cacheControlOf(page)).toBe('private, no-store')
-      for (const path of ['/api/skey-dyn', '/api/skey-api', `/_next/data/${buildId}/skey-ssr.json`]) {
+      const ssrKeys = ['_N_T_/layout', '_N_T_/skey-ssr', '_N_T_/skey-ssr/layout']
+      expect(cacheControlOf(page)).toMatch(/s-maxage=\d+/)
+      expect(keysOf(page).sort()).toEqual(ssrKeys)
+      const expected: Record<string, string[]> = {
+        '/api/skey-dyn': ['_N_T_/api/layout', '_N_T_/api/skey-dyn', '_N_T_/api/skey-dyn/layout', '_N_T_/layout'],
+        '/api/skey-api': ['_N_T_/api/layout', '_N_T_/api/skey-api', '_N_T_/api/skey-api/layout', '_N_T_/layout'],
+        // A data route gets its page's keys, so revalidatePath('/skey-ssr') reaches both.
+        [`/_next/data/${buildId}/skey-ssr.json`]: ssrKeys,
+      }
+      for (const [path, keys] of Object.entries(expected)) {
         const response = await get(`${server.base}${path}`)
         expect(response.status).toBe(200)
-        expect(cacheControlOf(response)).toBe('private, no-store')
-        expect(response.headers.get('surrogate-key')).toBeNull()
+        expect(cacheControlOf(response)).toMatch(/s-maxage=\d+/)
+        expect(cacheControlOf(response)).not.toMatch(/no-store/)
+        expect(keysOf(response).sort()).toEqual(keys)
       }
     })
 

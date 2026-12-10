@@ -126,6 +126,8 @@ describeWithEmulator('GCS deploy across processes', () => {
       OUTBOUND_PROXY_ENDPOINT: `127.0.0.1:${(purgeStub.address() as { port: number }).port}`,
       // One delete at a time, so the clean-up outlasts the first requests.
       CACHE_INVALIDATION_DELETE_CONCURRENCY: '1',
+      // The tags map prune runs in paths mode; keys mode, the default, writes no tags map.
+      CACHE_PURGE_MODE: 'paths',
     }
     delete env.PANTHEON_ENVIRONMENT
     const next = require.resolve('next/dist/bin/next', { paths: [process.cwd()] })
