@@ -3,7 +3,7 @@ import { revalidatePath, revalidateTag } from 'next/cache';
 
 function sanitizeForLog(value: string | null): string {
   if (value == null) return '';
-  return value.replace(/[\r\n]+/g, '').replace(/[\x00-\x1F\x7F]/g, '');
+  return String(value).replace(/[\r\n\x00-\x1F\x7F]+/g, '');
 }
 
 export async function POST(request: NextRequest) {
@@ -18,7 +18,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    console.log(`[API] /api/revalidate - Revalidating cache tag: ${tag}`);
+    const safeTag = sanitizeForLog(String(tag));
+    console.log(`[API] /api/revalidate - Revalidating cache tag: ${safeTag}`);
 
     // Revalidate the specified cache tag
     revalidateTag(tag, 'max');
