@@ -15,7 +15,8 @@ import type FileSystemCache from 'next/dist/server/lib/incremental-cache/file-sy
 export interface CacheHandlerConfig {
   /**
    * Handler type selection:
-   * - 'auto': Automatically detect based on environment (GCS if CACHE_BUCKET is set, otherwise file)
+   * - 'auto': Detect from the environment (GCS if CACHE_BUCKET is set,
+   *   otherwise file)
    * - 'file': Use file-based caching (local development)
    * - 'gcs': Use Google Cloud Storage (production/Pantheon)
    */
@@ -41,7 +42,7 @@ export interface CacheEntry {
 }
 
 /**
- * The three storage buckets a cache entry can land in: Next's ISR/route
+ * The three storage buckets a cache entry can be stored in: Next's ISR/route
  * cache, the fetch ('use cache' / data) cache, and the `/_next/image`
  * optimizer cache (opted into via `images.customCacheHandler: true`).
  */

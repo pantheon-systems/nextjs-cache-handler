@@ -211,7 +211,7 @@ describe('TagsBuffer', () => {
 
       await buf.flush();
 
-      // tag2 is removed since it is now empty
+      // tag2 is removed because it is now empty
       expect(mockWrite).toHaveBeenCalledWith({ tag1: ['key2'] }, '1');
     });
 
@@ -227,7 +227,7 @@ describe('TagsBuffer', () => {
       expect(mockWrite).toHaveBeenCalledWith({ tag1: ['newKey'], tag2: ['newKey'] }, '1');
     });
 
-    it('should do nothing if no pending updates', async () => {
+    it('should do nothing if updates are not pending', async () => {
       const buf = createBuffer();
 
       await buf.flush();
@@ -405,12 +405,14 @@ describe('TagsBuffer', () => {
       const buf = createBuffer(1000, { maxBackoffMs: 3000 });
       buf.addTags('key1', ['tag1']);
 
-      await buf.flush(); // failure 1 -> next allowed in 2000ms
+      await buf.flush(); // failure 1 allows the next flush after 2000ms
       expect(mockWrite).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(1900);
       expect(mockWrite).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(100); // t=2000: failure 2 -> next in 3000ms (capped from 4000)
+      // At t=2000, failure 2 allows the next flush after 3000ms (capped from
+      // 4000).
+      await vi.advanceTimersByTimeAsync(100);
       expect(mockWrite).toHaveBeenCalledTimes(2);
 
       await vi.advanceTimersByTimeAsync(2900); // t=4900
@@ -444,7 +446,8 @@ describe('TagsBuffer', () => {
       const buf = createBuffer(1000, { maxPendingAgeMs: 5000 });
       buf.addTags('key1', ['tag1']);
 
-      // Many fast failures within the age limit: nothing dropped (attempt count is irrelevant).
+      // Many fast failures within the age limit: the batch is not dropped
+      // (attempt count is irrelevant).
       for (let i = 0; i < 15; i++) {
         await buf.flush();
       }
@@ -497,7 +500,8 @@ describe('TagsBuffer', () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(mockWrite).toHaveBeenCalledTimes(1);
 
-      // The next interval was drawn when that flush finished (still random=1 -> 1250ms).
+      // The next interval was drawn when that flush finished (random is still
+      // 1, so 1250ms).
       vi.mocked(Math.random).mockReturnValue(0);
       buf.addTags('key2', ['tag2']);
       await vi.advanceTimersByTimeAsync(1100); // t=2400: next slot is 1250+1250=2500

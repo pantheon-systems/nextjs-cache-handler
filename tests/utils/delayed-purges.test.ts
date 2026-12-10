@@ -135,7 +135,7 @@ describe('DelayedPurges', () => {
       expect(purges.size).toBe(0);
     });
 
-    it('sends at the deadline what is not due by then rather than lose it', async () => {
+    it('sends undue purges at the deadline, not losing them', async () => {
       purges.schedule(asClearer(), { paths: ['/a'] }, Date.now() + 5000, 'a');
 
       const flushed = purges.flush(Date.now() + 1000);

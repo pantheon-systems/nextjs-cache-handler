@@ -1,9 +1,9 @@
 /**
  * Returns a GCS object key prefix based on the Pantheon environment.
  *
- * - `live` (production) → "" (no prefix; prod has its own bucket)
- * - Any other value (multidev) → "environments/{env}/"
- * - Unset → "" (local dev / non-Pantheon; falls back to no prefix)
+ * - `live` (production) returns "" because production has its own bucket.
+ * - Any other value (multidev) returns "environments/{env}/".
+ * - Unset (local dev or non-Pantheon) returns "".
  */
 export function getEnvironmentPrefix(): string {
   const env = process.env.PANTHEON_ENVIRONMENT;

@@ -340,7 +340,8 @@ describe('GcsCacheHandler edge purges on revalidation', () => {
             .then(() => {
               returned = true;
             });
-          // Well inside both the 10 s limit and the pause: it returned without waiting for either.
+          // Well inside both the 10s limit and the pause: the call returned
+          // without waiting for either.
           await vi.waitFor(() => expect(returned).toBe(true));
           expect(purgeQueueFor(QUEUE).pauseLeftMs).toBeGreaterThan(PURGE_WAIT_MS);
           expect(fetch).not.toHaveBeenCalled();

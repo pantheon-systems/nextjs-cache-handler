@@ -1,6 +1,5 @@
 import Link from 'next/link';
 
-// Force dynamic rendering (SSR) for this page
 export const dynamic = 'force-dynamic';
 
 export const metadata = {
@@ -9,7 +8,6 @@ export const metadata = {
 };
 
 export default async function AboutPage() {
-  // Get server-side data that changes on each request
   const serverTime = new Date().toISOString();
   const serverInfo = {
     timestamp: serverTime,

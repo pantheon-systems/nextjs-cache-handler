@@ -4,7 +4,7 @@ import { setTagRevalidation } from '../../src/utils/tags-manifest.js';
 import { hasStaleTags } from '../helpers/next-version.js';
 import type { UseCacheEntry } from '../../src/handlers/use-cache/types.js';
 
-// Mock file and bucket stored for access
+// Mock file and bucket objects that tests can configure and inspect.
 const mockFile = {
   exists: vi.fn(),
   download: vi.fn(),
@@ -18,7 +18,7 @@ const mockBucket = {
   getFiles: vi.fn(),
 };
 
-// Mock must be defined with factory - hoisted to top
+// Mock must be defined with a factory, hoisted to the top
 vi.mock('@google-cloud/storage', () => {
   return {
     Storage: function Storage() {
@@ -31,12 +31,10 @@ vi.mock('@google-cloud/storage', () => {
   };
 });
 
-// Import after mock is set up
 import { UseCacheGcsHandler, resolveUseCacheMemoryBytes } from '../../src/handlers/use-cache/gcs.js';
 import { createUseCacheHandler } from '../../src/index.js';
 import { streamToBytes } from '../../src/utils/stream-serialization.js';
 
-// Mock fetch for edge cache
 vi.stubGlobal('fetch', vi.fn());
 
 /** Tags `run` records for the current response's Surrogate-Key, as inside an HTTP request. */
@@ -47,7 +45,6 @@ async function recordedTags(run: () => Promise<unknown>): Promise<string[]> {
   return [...context.tags].sort();
 }
 
-// Helper to create a test stream
 function createTestStream(data: Uint8Array): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -57,7 +54,6 @@ function createTestStream(data: Uint8Array): ReadableStream<Uint8Array> {
   });
 }
 
-// Helper to create a test entry
 function createTestEntry(options: Partial<UseCacheEntry> = {}): UseCacheEntry {
   return {
     value: options.value ?? createTestStream(new Uint8Array([1, 2, 3])),
@@ -82,7 +78,6 @@ describe('UseCacheGcsHandler', () => {
 
     vi.clearAllMocks();
 
-    // Reset mock implementations
     mockFile.exists.mockResolvedValue([false]);
     mockFile.save.mockResolvedValue(undefined);
     mockFile.getMetadata.mockResolvedValue([{ generation: '1' }]);
@@ -123,7 +118,6 @@ describe('UseCacheGcsHandler', () => {
 
       new UseCacheGcsHandler();
 
-      // Wait for async initialization
       await new Promise((r) => setTimeout(r, 10));
 
       expect(mockBucket.file).toHaveBeenCalledWith('use-cache/_tags.json');
@@ -175,9 +169,9 @@ describe('UseCacheGcsHandler', () => {
         value: Buffer.from([1, 2, 3]).toString('base64'),
         tags: [],
         stale: 60,
-        timestamp: Date.now() - 10000, // 10 seconds ago
+        timestamp: Date.now() - 10000,
         expire: 3600,
-        revalidate: 5, // 5 second revalidation (expired)
+        revalidate: 5,
       };
 
       mockFile.exists.mockResolvedValue([true]);
@@ -242,9 +236,8 @@ describe('UseCacheGcsHandler', () => {
       await handler.set('stored-key', Promise.resolve(entry));
 
       expect(mockFile.save).toHaveBeenCalled();
-      // calls[0] is checkBuildInvalidation()'s own build-meta write (init is
-      // awaited via ensureInitialized() before set() proceeds); calls[1] is
-      // the actual cache entry write under test.
+      // calls[0] is the build-meta write from checkBuildInvalidation(), which
+      // set() awaits via ensureInitialized(). calls[1] is the entry write.
       const savedData = JSON.parse(mockFile.save.mock.calls[1][0]);
       expect(savedData.tags).toEqual(['stored']);
     });
@@ -552,7 +545,8 @@ describe('UseCacheGcsHandler', () => {
       expect(await handler.get('k', [])).toBeDefined(); // now in memory
 
       mockFile.download.mockResolvedValue([Buffer.from(JSON.stringify({ tag1: Date.now() }))]);
-      await new Promise((r) => setTimeout(r, 150)); // past the 100 ms test refresh interval
+      // Past the 100ms test refresh interval.
+      await new Promise((r) => setTimeout(r, 150));
       await handler.refreshTags();
       await new Promise((r) => setTimeout(r, 20));
       mockFile.exists.mockResolvedValue([false]);
@@ -701,7 +695,6 @@ describe('UseCacheGcsHandler', () => {
       // CDN purging is handled by the legacy cacheHandler.
       expect(fetch).not.toHaveBeenCalled();
 
-      // But timestamps should be updated
       const exp = await handler.getExpiration(['posts']);
       expect(exp).toBeGreaterThan(0);
     });
@@ -727,7 +720,7 @@ describe('UseCacheGcsHandler', () => {
 
       const handler = new UseCacheGcsHandler();
 
-      // Mixed: explicit tag + path tag — both should update timestamps
+      // Mixed: explicit tag and path tag both update timestamps
       await handler.updateTags(['posts', '_N_T_/api/cdnprobe'], [0, 0]);
 
       const exp1 = await handler.getExpiration(['posts']);
@@ -748,9 +741,7 @@ describe('UseCacheGcsHandler', () => {
 
       await new Promise((r) => setTimeout(r, 50));
 
-      // No fetch calls — use-cache handler doesn't do CDN clearing
-      // CDN purging is handled by the legacy cacheHandler which has
-      // the tag-to-path mapping
+      // No fetch calls: CDN purging belongs to the legacy cacheHandler.
       expect(fetch).not.toHaveBeenCalled();
     });
   });

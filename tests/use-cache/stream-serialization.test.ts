@@ -59,7 +59,6 @@ describe('streamToBytes', () => {
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        // Send in chunks
         const chunkSize = 16384;
         for (let i = 0; i < largeData.length; i += chunkSize) {
           controller.enqueue(largeData.slice(i, i + chunkSize));
@@ -84,7 +83,6 @@ describe('bytesToStream', () => {
 
     expect(stream).toBeInstanceOf(ReadableStream);
 
-    // Read the stream to verify content
     const reader = stream.getReader();
     const { value, done } = await reader.read();
 
@@ -110,7 +108,6 @@ describe('bytesToStream', () => {
     const data = new Uint8Array([10, 20, 30]);
     const stream = bytesToStream(data);
 
-    // First read
     const reader = stream.getReader();
     const chunks: Uint8Array[] = [];
 
@@ -135,7 +132,6 @@ describe('round-trip stream conversion', () => {
   it('should preserve data through stream -> bytes -> stream', async () => {
     const originalData = new Uint8Array([100, 200, 50, 25, 0, 255]);
 
-    // Create initial stream
     const stream1 = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(originalData);
@@ -143,13 +139,10 @@ describe('round-trip stream conversion', () => {
       },
     });
 
-    // Convert to bytes
     const bytes = await streamToBytes(stream1);
 
-    // Convert back to stream
     const stream2 = bytesToStream(bytes);
 
-    // Read and verify
     const finalBytes = await streamToBytes(stream2);
 
     expect(Array.from(finalBytes)).toEqual(Array.from(originalData));
@@ -177,7 +170,6 @@ describe('serializeUseCacheEntry', () => {
 
     const serialized = await serializeUseCacheEntry(entry);
 
-    // Should have bytes as base64 string
     expect(typeof serialized.value).toBe('string');
     expect(serialized.tags).toEqual(['tag1', 'tag2']);
     expect(serialized.stale).toBe(60);
@@ -232,7 +224,6 @@ describe('deserializeUseCacheEntry', () => {
     expect(entry.stale).toBe(60);
     expect(entry.timestamp).toBe(1234567890);
 
-    // Verify stream content
     const bytes = await streamToBytes(entry.value);
     expect(Array.from(bytes)).toEqual([1, 2, 3]);
   });
@@ -274,20 +265,16 @@ describe('round-trip serialization', () => {
       revalidate: 600,
     };
 
-    // Serialize
     const serialized = await serializeUseCacheEntry(originalEntry);
 
-    // Deserialize
     const restored = deserializeUseCacheEntry(serialized);
 
-    // Verify metadata
     expect(restored.tags).toEqual(['blog', 'posts']);
     expect(restored.stale).toBe(120);
     expect(restored.timestamp).toBe(originalEntry.timestamp);
     expect(restored.expire).toBe(7200);
     expect(restored.revalidate).toBe(600);
 
-    // Verify stream content
     const restoredBytes = await streamToBytes(restored.value);
     expect(Array.from(restoredBytes)).toEqual(Array.from(originalData));
   });

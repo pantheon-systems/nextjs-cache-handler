@@ -52,7 +52,7 @@ useCacheTagStoreContract('in memory', () => {
   return { open: () => store };
 });
 
-/** Counts each GCS call by method and object name, e.g. `download build-meta.json`. */
+/** Counts GCS calls by method and object, e.g. `download build-meta.json`. */
 function countingBucket(bucket: FakeBucket) {
   const calls: string[] = [];
   const counted = {
@@ -78,7 +78,8 @@ function countingBucket(bucket: FakeBucket) {
   return { counted, calls };
 }
 
-// The GCS stores replace code that made these calls; a change here changes what a site is billed.
+// The GCS stores replace code that made these calls; changing the calls
+// changes what a site is billed.
 describe('GCS stores: requests per operation', () => {
   it('RevalidationStore', async () => {
     const fake = new FakeBucket();

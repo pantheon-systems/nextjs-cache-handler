@@ -8,8 +8,7 @@ import { resetPurgeQueuesForTests } from '../../src/edge/purge-queue.js';
 // Reproduces the "redeploy the same Multidev environment" scenario behind the
 // use-cache-metadata-route-handler sitemap/manifest.json regression: a route
 // cached during one build must not be silently served (or silently lost) once
-// a later build reuses the same persisted store. See
-// e2e-deploy-suite-findings.md #9 in the adapter repo for the original symptom.
+// a later build reuses the same persisted store.
 
 let mockBuildId = 'build-A';
 let mockDeploymentId = '';
@@ -110,7 +109,8 @@ describe('use-cache build scoping', () => {
       const handlerA = new UseCacheFileHandler({ cacheDir: testCacheDir });
       await handlerA.set('sitemap', Promise.resolve(createTestEntry('buildtime-A')));
 
-      // Simulate redeploy: a fresh process, same persisted cache directory, new build id.
+      // Simulate a redeploy: fresh process, same persisted cache directory,
+      // new build id.
       mockBuildId = 'build-B';
       const handlerB = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
@@ -199,7 +199,8 @@ describe('use-cache build scoping', () => {
       });
 
       it('resolves set() when the entry is a tee branch whose other branch is never read', async () => {
-        // Next passes one branch of a tee; for a dynamic hole it never reads the other.
+        // Next passes one branch of a tee; for a dynamic hole, Next never
+        // reads the other.
         mockBuildPhase = true;
         const [branch] = createTestStream('buildtime').tee();
         const entry = { ...createTestEntry('unused'), value: branch };
@@ -302,15 +303,16 @@ describe('use-cache build scoping', () => {
       it('clears the edge cache when a new build is detected', async () => {
         const handlerA = new UseCacheGcsHandler();
         // Wait for handlerA's own (first-run) checkBuildInvalidation to settle
-        // before switching build ids, so it can't be mistaken for handlerB's.
+        // before switching build ids, so handlerA's check cannot be mistaken
+        // for handlerB's.
         await handlerA.get('sitemap', []);
         vi.mocked(fetch).mockClear();
 
         mockBuildId = 'build-B';
         const handlerB = new UseCacheGcsHandler();
         // get()/set() await initPromise (which runs checkBuildInvalidation)
-        // before touching the store -- by the time this resolves, the purge
-        // request has been issued if a mismatch was found.
+        // before touching the store. By the time handlerB.get() resolves, the
+        // handler has issued the purge request if it found a mismatch.
         await handlerB.get('sitemap', []);
 
         expect(fetch).toHaveBeenCalledWith(
@@ -324,7 +326,7 @@ describe('use-cache build scoping', () => {
         await handlerA.get('sitemap', []);
         vi.mocked(fetch).mockClear();
         vi.mocked(fetch).mockImplementation(() => new Promise<Response>(() => {}));
-        // Only the timers: the handler's storage reads still need the real event loop.
+        // Only the timers: storage reads still need the real event loop.
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
           mockBuildId = 'build-B';
@@ -339,7 +341,8 @@ describe('use-cache build scoping', () => {
           await request;
         } finally {
           vi.useRealTimers();
-          // The purge that got no answer is still in flight, and would hold back every later one.
+          // The purge that got no answer is still in flight and would hold
+          // back every later purge.
           resetPurgeQueuesForTests();
           vi.mocked(fetch).mockResolvedValue({ ok: true, status: 200 } as Response);
         }
@@ -358,7 +361,7 @@ describe('use-cache build scoping', () => {
           void new UseCacheGcsHandler().get('sitemap', []).then(() => {
             served = true;
           });
-          // Far short of the second pause the queue takes before it sends the purge again.
+          // Far short of the second pause before the queue resends the purge.
           await vi.waitFor(() => expect(served).toBe(true));
           expect(fetch).toHaveBeenCalledTimes(1);
 
@@ -377,7 +380,7 @@ describe('use-cache build scoping', () => {
         await handlerA.get('sitemap', []);
         vi.mocked(fetch).mockClear();
 
-        // Same mockBuildId ('build-A') -- a second handler for the same build
+        // Same mockBuildId ('build-A'). A second handler for the same build
         // (e.g. a server restart with no redeploy) should not re-purge.
         const handlerA2 = new UseCacheGcsHandler();
         await handlerA2.get('sitemap', []);
@@ -491,7 +494,7 @@ describe('use-cache build scoping', () => {
         expect(store[metaKey]).toBe(liveMeta);
         expect(fetch).not.toHaveBeenCalled();
 
-        // The new revision's first runtime handler detects the build and purges.
+        // The new revision's first runtime handler detects the build, purges.
         mockBuildPhase = false;
         const runtime = new UseCacheGcsHandler();
         await runtime.get(key('sitemap'), []);

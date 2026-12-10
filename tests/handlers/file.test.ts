@@ -18,25 +18,20 @@ describe('FileCacheHandler', () => {
   let handler: FileCacheHandler;
 
   beforeEach(() => {
-    // Create a temp directory to simulate the project root
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-test-'));
 
-    // Create .next directory structure
     fs.mkdirSync(path.join(tempDir, '.next', 'cache', 'fetch-cache'), { recursive: true });
     fs.mkdirSync(path.join(tempDir, '.next', 'cache', 'route-cache'), { recursive: true });
     fs.mkdirSync(path.join(tempDir, '.next', 'cache', 'tags'), { recursive: true });
 
-    // Mock process.cwd() to return temp dir
     originalCwd = process.cwd();
     vi.spyOn(process, 'cwd').mockReturnValue(tempDir);
 
-    // Create handler
     handler = new FileCacheHandler({} as any);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    // Clean up temp directory
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -145,7 +140,6 @@ describe('FileCacheHandler', () => {
       await handler.set('key1', { kind: 'FETCH' as const } as any, { tags: ['shared-tag'] });
       await handler.set('key1', { kind: 'FETCH' as const } as any, { tags: ['shared-tag'] });
 
-      // Wait for the buffer to flush
       await new Promise((r) => setTimeout(r, 150));
 
       const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
@@ -156,14 +150,9 @@ describe('FileCacheHandler', () => {
   });
 
   describe('revalidateTag', () => {
-    // Entries stay servable (as "stale") after revalidateTag rather than being
-    // deleted outright. Next's own IncrementalCache wrapper is what decides
-    // staleness (via the shared tagsManifest, asserted in tags-manifest.test.ts)
-    // and needs the last-good value to still be gettable to serve it once while
-    // revalidating in the background — deleting it here would force every
-    // post-revalidate read into a synchronous full regenerate, which breaks
-    // Next's documented "first read stale, second read fresh" SWR contract
-    // (see the official resume-data-cache e2e suite).
+    // Entries stay gettable after revalidateTag instead of being deleted. Next
+    // needs the last-good value to serve it stale once while revalidating
+    // (first read stale, second fresh); tagsManifest decides staleness.
     it('should keep cache entries retrievable after revalidation (staleness is tracked via tagsManifest, not deletion)', async () => {
       await handler.set('key1', { kind: 'FETCH' as const } as any, { tags: ['posts'] });
       await handler.set('key2', { kind: 'FETCH' as const } as any, { tags: ['posts'] });
@@ -226,7 +215,8 @@ describe('FileCacheHandler', () => {
           const entry = getTagRevalidation('soft-tag');
           expect(entry?.expired).toBeGreaterThanOrEqual(before + 60 * 1000);
           expect(entry?.expired).toBeLessThanOrEqual(after + 60 * 1000);
-          // Confirms this is a genuinely future expiry, not an immediate one.
+          // Confirms this is a genuinely future expiry, not an immediate
+          // expiry.
           expect(entry?.expired).toBeGreaterThan(after);
         }
       );
@@ -291,7 +281,7 @@ describe('FileCacheHandler', () => {
       expect(await handler.get('/stale-page')).not.toBeNull();
     });
 
-    it('keeps returning a page whose expired tag it does not carry', async () => {
+    it('keeps returning a page without the expired tag', async () => {
       await handler.set('/other-page', page('comments') as any, { tags: [] });
       await tick();
       await handler.revalidateTag('posts');
@@ -317,9 +307,9 @@ describe('FileCacheHandler', () => {
   });
 
   // Next.js 15's IncrementalCache only checks fetch tags against the request's
-  // own revalidatedTags; the tagsManifest check lives in its FileSystemCache.get,
-  // which returns null for a FETCH entry whose ctx.tags or ctx.softTags were
-  // revalidated after it was written. Replacing FileSystemCache means doing the same.
+  // revalidatedTags; FileSystemCache.get checks tagsManifest and returns null
+  // for a revalidated FETCH entry. A replacement must check tagsManifest and
+  // return null for a revalidated FETCH entry too.
   describe.runIf(nextMajor === 15)('fetch entries with a revalidated tag, on Next.js 15', () => {
     const tick = () => new Promise((r) => setTimeout(r, 5));
     const fetchValue = { kind: 'FETCH' as const, data: { headers: {}, body: '', url: '' }, revalidate: 3600 };
@@ -347,7 +337,8 @@ describe('FileCacheHandler', () => {
         await tick();
         await handler.revalidateTag([...tags, ...softTags]);
 
-        // A handler is constructed per request, so read through a fresh one.
+        // A handler is constructed per request, so read through a fresh
+        // handler.
         expect(await new FileCacheHandler({} as any).get('fetch-key', fetchCtx(tags, softTags) as any)).toBeNull();
       });
     }
@@ -374,7 +365,6 @@ describe('FileCacheHandler', () => {
 
       await handler.set('/blogs', cacheValue as any, { tags: [] });
 
-      // Wait for the buffer to flush
       await new Promise((r) => setTimeout(r, 150));
 
       const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
@@ -398,13 +388,11 @@ describe('FileCacheHandler', () => {
 
       await handler.set('/page', cacheValue as any, { tags: ['ctx-tag-1', 'ctx-tag-2'] });
 
-      // Wait for the buffer to flush
       await new Promise((r) => setTimeout(r, 150));
 
       const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
       const tagsMapping = JSON.parse(fs.readFileSync(tagsFile, 'utf-8'));
 
-      // Should have BOTH ctx.tags and header tags
       expect(tagsMapping['ctx-tag-1']).toContain('/page');
       expect(tagsMapping['ctx-tag-2']).toContain('/page');
       expect(tagsMapping['header-tag-1']).toContain('/page');
@@ -425,11 +413,9 @@ describe('FileCacheHandler', () => {
       const result = await handler.get('/dedup-page');
       expect(result).not.toBeNull();
 
-      // Tags should be deduplicated
       const tagCount = result!.tags.filter((t) => t === 'shared-tag').length;
       expect(tagCount).toBe(1);
 
-      // All unique tags should be present
       expect(result!.tags).toContain('shared-tag');
       expect(result!.tags).toContain('ctx-only');
       expect(result!.tags).toContain('header-only');
@@ -443,13 +429,11 @@ describe('FileCacheHandler', () => {
 
       await handler.set('fetch-key', cacheValue as any, { tags: [] });
 
-      // Wait for the buffer to flush
       await new Promise((r) => setTimeout(r, 150));
 
       const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
       const tagsMapping = JSON.parse(fs.readFileSync(tagsFile, 'utf-8'));
 
-      // No tags should be stored since both ctx.tags and headers are empty
       expect(Object.keys(tagsMapping).length).toBe(0);
     });
 
@@ -459,13 +443,12 @@ describe('FileCacheHandler', () => {
         html: '<html></html>',
         headers: {
           'content-type': 'text/html',
-          // No x-next-cache-tags header
+          // The response has no x-next-cache-tags header
         },
       };
 
       await handler.set('/no-tags-page', cacheValue as any, { tags: [] });
 
-      // Wait for the buffer to flush
       await new Promise((r) => setTimeout(r, 150));
 
       const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
@@ -512,7 +495,6 @@ describe('FileCacheHandler', () => {
       await handler.set('/blogs', blogListValue as any, { tags: [] });
       await handler.set('/blogs/my-post', blogPostValue as any, { tags: [] });
 
-      // Wait for the buffer to flush
       await new Promise((r) => setTimeout(r, 150));
 
       const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
@@ -530,8 +512,8 @@ describe('FileCacheHandler', () => {
       expect(tagsMapping['term-5']).toContain('/blogs');
       expect(tagsMapping['term-5']).toContain('/blogs/my-post');
 
-      // An immediate expiry of post-100 hides both pages that carry it, as
-      // FileSystemCache does. A stale-only revalidation keeps them; see
+      // An immediate expiry of post-100 hides both pages that carry the tag,
+      // as FileSystemCache does. A stale-only revalidation keeps them; see
       // 'route entries with an expired tag'.
       await expect(handler.revalidateTag('post-100')).resolves.not.toThrow();
 

@@ -28,7 +28,7 @@ describe('withServedTrailingSlash', () => {
     expect(withServedTrailingSlash('/', false)).toBe('/');
   });
 
-  it('adds the slash with trailingSlash, except where Next does not', () => {
+  it('adds the slash with trailingSlash, except on paths where Next leaves the slash off', () => {
     expect(withServedTrailingSlash('/about', true)).toBe('/about/');
     expect(withServedTrailingSlash('/about/', true)).toBe('/about/');
     expect(withServedTrailingSlash('/', true)).toBe('/');
@@ -97,7 +97,7 @@ describe('toPublicPath', () => {
       expect(toPublicPath('/', ts)).toBe('/');
     });
 
-    it('leaves files and /.well-known alone, as Next does', () => {
+    it('leaves files and /.well-known alone, as Next leaves those paths alone', () => {
       expect(toPublicPath('/sitemap.xml', ts)).toBe('/sitemap.xml');
       expect(toPublicPath('/docs/v1.2', ts)).toBe('/docs/v1.2');
       expect(toPublicPath('/.well-known/security', ts)).toBe('/.well-known/security');
@@ -119,7 +119,7 @@ describe('pagesDataRoute', () => {
     expect(pagesDataRoute('/en/blog', site({ basePath: '/docs' }))).toBe('/docs/_next/data/build-1/en/blog.json');
   });
 
-  it('prefixes /index on pages under /index, as Next does', () => {
+  it('prefixes /index on pages under /index, as Next prefixes /index', () => {
     expect(pagesDataRoute('/index/foo', site())).toBe('/_next/data/build-1/index/index/foo.json');
     expect(pagesDataRoute('/index', site())).toBe('/_next/data/build-1/index/index.json');
     expect(pagesDataRoute('/indexes', site())).toBe('/_next/data/build-1/indexes.json');

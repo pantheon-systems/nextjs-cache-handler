@@ -12,9 +12,10 @@ import {
 
 /**
  * In-process implementations of the stores, for tests and for checking that a
- * new backend behaves as the GCS one does (see tests/stores/contract.ts). Each
- * call completes without interleaving another, so concurrent writers never
- * conflict. Values are copied in and out, as a real store would serialize them.
+ * new backend behaves as the GCS store behaves (see tests/stores/contract.ts).
+ * Each call completes with no other call interleaved, so concurrent writers
+ * never conflict. Values are copied in and out, as a real store would
+ * serialize them.
  */
 
 const copy = <T>(value: T): T => structuredClone(value);

@@ -15,7 +15,7 @@ import {
 
 const OK: PurgeOutcome = { ok: true, status: 200 };
 
-/** A request the test finishes by hand, to hold it in flight. */
+/** A request the test finishes by hand, to hold the request in flight. */
 function heldRequest() {
   let finish!: (outcome?: PurgeOutcome) => void;
   const done = new Promise<PurgeOutcome>((resolve) => {
@@ -212,7 +212,7 @@ describe('PurgeQueue', () => {
       expect(order).toEqual(['full', 'key']);
     });
 
-    it('a full purge already in flight does not cover a path purge requested after it started', async () => {
+    it('a full purge in flight does not cover a later path purge', async () => {
       const queue = new PurgeQueue(2);
       const full = heldRequest();
       const path = vi.fn(async () => OK);
@@ -226,7 +226,7 @@ describe('PurgeQueue', () => {
       expect(path).toHaveBeenCalledTimes(1);
     });
 
-    it('a full purge requested while one is in flight is sent after it, and covers the paths waiting by then', async () => {
+    it('a second full purge covers the paths waiting by then', async () => {
       const queue = new PurgeQueue(1);
       const first = heldRequest();
       const second = vi.fn(async () => ({ ok: true, status: 202 }));
@@ -292,7 +292,10 @@ describe('PurgeQueue', () => {
     });
 
     const LATENCY_MS = 50;
-    /** Answers after LATENCY_MS, as a real request does: the pause starts later than the request. */
+    /**
+     * Answers after LATENCY_MS, as a real request answers: the pause starts
+     * later than the request.
+     */
     const answers = (outcome: PurgeOutcome) =>
       vi.fn(() => new Promise<PurgeOutcome>((resolve) => setTimeout(() => resolve(outcome), LATENCY_MS)));
     const overloaded = (status: number, retryAfterMs?: number) => answers({ ok: false, status, retryAfterMs });
@@ -347,7 +350,7 @@ describe('PurgeQueue', () => {
       expect((await waiting).ok).toBe(true);
     });
 
-    it('doubles the wait while the service stays overloaded, up to the cap, and starts over once it answers', async () => {
+    it('doubles the pause up to the cap, then resets', async () => {
       const queue = new PurgeQueue(1);
 
       for (let i = 0; i < 7; i++) {
@@ -430,7 +433,8 @@ describe('PurgeQueue', () => {
           }, LATENCY_MS)
         );
       };
-      // Sent together: one is refused at once, the other is answered normally during the pause.
+      // Sent together: the first is refused at once, the second is answered
+      // normally during the pause.
       const slowButFine = () => new Promise<PurgeOutcome>((resolve) => setTimeout(() => resolve(OK), 4 * LATENCY_MS));
 
       void queue.enqueue('path', '/refused', overloaded(503));
@@ -456,7 +460,7 @@ describe('PurgeQueue', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('says how much of a pause is left, whether or not anything is waiting for it to end', async () => {
+    it('says how much of the pause is left, waiting or not', async () => {
       const queue = new PurgeQueue(1);
       expect(queue.pauseLeftMs).toBe(0);
 
@@ -470,7 +474,7 @@ describe('PurgeQueue', () => {
       expect(queue.pauseLeftMs).toBe(0);
     });
 
-    it('forgets a refusal once it has been idle well past the pause', async () => {
+    it('forgets a refusal once the queue is idle past the pause', async () => {
       const queue = new PurgeQueue(3);
       let inFlight = 0;
       let most = 0;
@@ -510,7 +514,7 @@ describe('PurgeQueue', () => {
         return { send, seen };
       };
 
-      it('when the timer that ends the pause fires long after it', async () => {
+      it('when the pause timer fires long after the pause', async () => {
         const queue = new PurgeQueue(5);
         const { send, seen } = countingInFlight({ ok: false, status: 503 }, LATENCY_MS);
 
@@ -522,15 +526,16 @@ describe('PurgeQueue', () => {
         waiting.push(queue.enqueue('path', '/c', send));
         await vi.advanceTimersByTimeAsync(1000 + LATENCY_MS);
 
-        // One, and it is refused: the three together would have been a burst at a service still refusing.
+        // One request is sent and refused: the three together would have been
+        // a burst at a service still refusing.
         expect(seen).toEqual([1]);
-        // The second refusal in a row, so the pause is the doubled one.
+        // The second refusal in a row, so the pause is doubled.
         expect(pauses()).toEqual([1000, 2000]);
         queue.stop();
         await Promise.all(waiting);
       });
 
-      it('when requests keep timing out for longer than that', async () => {
+      it('when requests time out for longer than the pause', async () => {
         const queue = new PurgeQueue(5);
         const slowTimeout = MAX_BACKOFF_MS + 1000;
         const { send, seen } = countingInFlight({ ok: false, error: 'This operation was aborted' }, slowTimeout);
@@ -550,7 +555,7 @@ describe('PurgeQueue', () => {
       it('but the pauses it had added up are forgotten with it once the queue has been empty that long', async () => {
         const queue = new PurgeQueue(1);
         const refused = overloaded(429, MAX_BACKOFF_MS);
-        // Three refusals: 90 s of pauses, one short of giving up.
+        // Three refusals: 90s of pauses, one refusal short of giving up.
         for (let i = 0; i < 3; i++) {
           void queue.enqueue('key', `tag-${i}`, refused);
         }
@@ -575,7 +580,7 @@ describe('PurgeQueue', () => {
         );
       };
 
-      it('is sent again after the pause, so the paths it covered are still purged', async () => {
+      it('is sent again after the pause, so its paths are purged', async () => {
         const queue = new PurgeQueue(1);
         const path = answers(OK);
         const full = refusedThenFine(1);
@@ -591,7 +596,7 @@ describe('PurgeQueue', () => {
         expect(path).not.toHaveBeenCalled();
       });
 
-      it('is sent ahead of what was waiting behind it, and covers the paths among them', async () => {
+      it('is sent first, and covers the paths queued behind', async () => {
         const queue = new PurgeQueue(1);
         const sent: string[] = [];
         const full = refusedThenFine(1);
@@ -604,7 +609,8 @@ describe('PurgeQueue', () => {
           sent.push('full');
           return full();
         });
-        // Requested while the full purge is in flight, so they wait behind it as purges of their own.
+        // Requested while the full purge is in flight, so they wait behind the
+        // full purge as purges of their own.
         await vi.advanceTimersByTimeAsync(LATENCY_MS / 2);
         const key = queue.enqueue('key', 'posts', named('key'));
         const path = queue.enqueue('path', '/late', named('path'));
@@ -630,7 +636,7 @@ describe('PurgeQueue', () => {
         expect(full).toHaveBeenCalledTimes(3);
       });
 
-      it('serves a full purge requested while it was in flight with its next attempt', async () => {
+      it('serves a second full purge with the next attempt', async () => {
         const queue = new PurgeQueue(1);
         const full = refusedThenFine(1);
         const second = answers(OK);
@@ -646,7 +652,7 @@ describe('PurgeQueue', () => {
         expect(second).not.toHaveBeenCalled();
       });
 
-      it('serves a full purge and paths requested while it waits for its next attempt', async () => {
+      it('serves a full purge and paths asked during the wait', async () => {
         const queue = new PurgeQueue(1);
         const full = refusedThenFine(1);
         const second = answers(OK);
@@ -669,7 +675,8 @@ describe('PurgeQueue', () => {
         const sentAt: number[] = [];
         const start = Date.now();
         let calls = 0;
-        // Sent alongside a path that is refused at once; its own refusal takes 3 s to arrive.
+        // Sent alongside a path that is refused at once; its own refusal
+        // takes 3s to arrive.
         const full = () => {
           sentAt.push(Date.now() - start);
           const refusedSlowly = ++calls === 1;
@@ -689,7 +696,7 @@ describe('PurgeQueue', () => {
         expect(sentAt).toEqual([0, 4000]);
       });
 
-      it('does not shorten a longer pause when its refusal arrives during it', async () => {
+      it('does not shorten a longer pause for a late refusal', async () => {
         const queue = new PurgeQueue(2);
         const sentAt: number[] = [];
         const start = Date.now();
@@ -705,7 +712,8 @@ describe('PurgeQueue', () => {
           );
         };
 
-        // The path's refusal asks for 10 s; the full purge's own arrives 3 s into that.
+        // The path's refusal asks for 10s; the full purge's own arrives 3s into
+        // the pause.
         void queue.enqueue('path', '/a', overloaded(429, 10_000));
         const fullPurge = queue.enqueue('full', '', full);
         await vi.advanceTimersByTimeAsync(LATENCY_MS + 10_000 + LATENCY_MS);
@@ -714,7 +722,7 @@ describe('PurgeQueue', () => {
         expect(sentAt).toEqual([0, LATENCY_MS + 10_000]);
       });
 
-      it('is not sent again if the queue was stopped while it was in flight', async () => {
+      it('is not sent again if stopped while in flight', async () => {
         const queue = new PurgeQueue(1);
         const full = overloaded(503);
 
@@ -750,7 +758,7 @@ describe('PurgeQueue', () => {
           expect(await firstAnswer).toBe(await settled);
         });
 
-        it('gives the answer to the first request sent after it asked, not to one already in flight', async () => {
+        it('answers from the first request sent after asking', async () => {
           const queue = new PurgeQueue(1);
           const full = refusedThenFine(2);
 
@@ -782,7 +790,7 @@ describe('PurgeQueue', () => {
         });
       });
 
-      it('gives a full purge requested while it was in flight the final result, not that of the next attempt', async () => {
+      it('gives a repeated full purge the final result', async () => {
         const queue = new PurgeQueue(1);
         const full = refusedThenFine(2);
 
@@ -807,7 +815,8 @@ describe('PurgeQueue', () => {
     });
 
     describe('a purge service that keeps refusing', () => {
-      // Pauses of 1, 2, 4, 8, 16, 30, 30 and 30 s: the eighth takes the sum to 121 s.
+      // Pauses of 1, 2, 4, 8, 16, 30, 30 and 30s: the eighth takes the sum
+      // to 121s.
       const REFUSALS_TO_GIVE_UP = 8;
       const UNTIL_GIVEN_UP_MS = REFUSALS_TO_GIVE_UP * (LATENCY_MS + MAX_BACKOFF_MS);
       const notSent = (outcome: PurgeOutcome) => outcome.error?.startsWith('not sent') ?? false;
@@ -846,7 +855,7 @@ describe('PurgeQueue', () => {
         expect(vi.getTimerCount()).toBe(0);
       });
 
-      it('takes the same purges again afterwards, and recovers when the service does', async () => {
+      it('retakes the same purges, and recovers with the service', async () => {
         const queue = new PurgeQueue(1);
         const refused = overloaded(503);
         for (let i = 0; i < REFUSALS_TO_GIVE_UP; i++) {
@@ -856,7 +865,8 @@ describe('PurgeQueue', () => {
         await vi.advanceTimersByTimeAsync(UNTIL_GIVEN_UP_MS);
         expect(notSent(await givenUp)).toBe(true);
 
-        // The purge that was given up on is asked for again, and is sent, not answered from the old one.
+        // The purge that was given up on is asked for again, and is sent, not
+        // answered from the earlier purge.
         const again = answers(OK);
         const later = queue.enqueue('path', '/a', again);
         await vi.advanceTimersByTimeAsync(MAX_BACKOFF_MS + LATENCY_MS);
@@ -869,9 +879,10 @@ describe('PurgeQueue', () => {
         expect(pauses().at(-1)).toBe(1000);
       });
 
-      it('goes by how long it has paused, not by how many refusals there were', async () => {
+      it('goes by pause time, not how many refusals', async () => {
         const queue = new PurgeQueue(1);
-        // The service asks for 1 s each time: twelve refusals are twelve seconds of pauses.
+        // The service asks for 1s each time: twelve refusals are twelve
+        // seconds of pauses.
         const refused = overloaded(429, 1000);
         const outcomes = Array.from({ length: 12 }, (_, i) => queue.enqueue('key', `tag-${i}`, refused));
         await vi.advanceTimersByTimeAsync(12 * (LATENCY_MS + 1000));
@@ -887,7 +898,7 @@ describe('PurgeQueue', () => {
         const outcomes = Array.from({ length: 6 }, (_, i) => queue.enqueue('key', `tag-${i}`, refused));
         await vi.advanceTimersByTimeAsync(4 * (LATENCY_MS + MAX_BACKOFF_MS));
 
-        // Four pauses of 30 s reach the limit.
+        // Four pauses of 30s reach the limit.
         expect(refused).toHaveBeenCalledTimes(4);
         expect((await Promise.all(outcomes)).filter(notSent)).toHaveLength(2);
       });
@@ -898,11 +909,13 @@ describe('PurgeQueue', () => {
         for (let i = 0; i < REFUSALS_TO_GIVE_UP + 1; i++) {
           void queue.enqueue('key', `tag-${i}`, refused);
         }
-        // To the eighth refusal exactly: seven pauses (1, 2, 4, 8, 16, 30 and 30 s) and eight requests.
+        // To the eighth refusal exactly: seven pauses (1, 2, 4, 8, 16, 30 and
+        // 30s) and eight requests.
         await vi.advanceTimersByTimeAsync(91_000 + REFUSALS_TO_GIVE_UP * LATENCY_MS);
         expect(gaveUpLines()).toHaveLength(1);
 
-        // Three more straight away, still refused: 90 s of pauses, so each is sent and none is given up on.
+        // Three more straight away, still refused: 90s of pauses, so each is
+        // sent and none is given up on.
         const later = ['x', 'y', 'z'].map((tag) => queue.enqueue('key', tag, refused));
         await vi.advanceTimersByTimeAsync(3 * (MAX_BACKOFF_MS + LATENCY_MS));
 
@@ -921,7 +934,8 @@ describe('PurgeQueue', () => {
               setTimeout(() => resolve({ ok: false, status: 429, retryAfterMs: MAX_BACKOFF_MS }), 2 * LATENCY_MS)
             )
         );
-        // Two refused together, then two more one at a time: three pauses of 30 s, not four.
+        // Two refused together, then two more one at a time: three pauses of
+        // 30s, not four.
         void queue.enqueue('key', 'burst-1', refused);
         void queue.enqueue('key', 'burst-2', refusedLater);
         void queue.enqueue('key', 'alone-1', refused);
@@ -936,14 +950,15 @@ describe('PurgeQueue', () => {
       it('starts the sum again once the service has answered normally', async () => {
         const queue = new PurgeQueue(1);
         const refused = overloaded(429, MAX_BACKOFF_MS);
-        // Three refusals: 90 s of pauses. Then an answer.
+        // Three refusals: 90s of pauses. Then an answer.
         for (let i = 0; i < 3; i++) {
           void queue.enqueue('key', `tag-${i}`, refused);
         }
         void queue.enqueue('key', 'answered', answers(OK));
         await vi.advanceTimersByTimeAsync(3 * (LATENCY_MS + MAX_BACKOFF_MS) + LATENCY_MS);
 
-        // One more refusal is 30 s, not 120 s, so what waits behind it is kept and sent.
+        // One more refusal is 30s, not 120s, so what waits behind that
+        // refusal is kept and sent.
         void queue.enqueue('key', 'refused-again', refused);
         const waiting = queue.enqueue('key', 'kept', answers(OK));
         await vi.advanceTimersByTimeAsync(LATENCY_MS + MAX_BACKOFF_MS + LATENCY_MS);
@@ -969,7 +984,7 @@ describe('PurgeQueue', () => {
         for (let i = 0; i < REFUSALS_TO_GIVE_UP - 1; i++) {
           void queue.enqueue('key', `tag-${i}`, refused);
         }
-        // Pauses of 1, 2, 4, 8, 16 and 30 s lie between the seven refusals.
+        // Pauses of 1, 2, 4, 8, 16 and 30s lie between the seven refusals.
         await vi.advanceTimersByTimeAsync(61_000 + 7 * LATENCY_MS);
         expect(refused).toHaveBeenCalledTimes(REFUSALS_TO_GIVE_UP - 1);
 
@@ -1005,7 +1020,8 @@ describe('PurgeQueue', () => {
       await vi.advanceTimersByTimeAsync(1000 + 3 * LATENCY_MS);
       await Promise.all(waiting);
 
-      // The first goes alone; once it is answered the other five go together.
+      // The first goes alone; once the first request is answered, the other
+      // five go together.
       expect(inFlightSeen).toEqual([1, 1, 2, 3, 4, 5]);
     });
 
@@ -1056,7 +1072,7 @@ describe('PurgeQueue', () => {
   it('keeps the process alive while purges wait out a pause', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const queue = new PurgeQueue(1);
-    // No floor on the pause, so the 50 ms asked for is what this test waits.
+    // No floor on the pause, so the 50ms asked for is what this test waits.
     setPurgeBackoffBaseForTests(0);
     try {
       const throttled = queue.enqueue('path', '/a', async () => ({ ok: false, status: 429, retryAfterMs: 50 }));

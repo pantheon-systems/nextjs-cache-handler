@@ -1,8 +1,10 @@
 /**
- * What reaches the purge endpoint in each CACHE_PURGE_MODE, in real `next start` processes against a GCS
- * emulator (fake-gcs-server in CI; runs only with CACHE_GCS_API_ENDPOINT set). One process per mode, each
- * with its own bucket and its own purge endpoint. Its own step in CI: it builds the same app as the other
- * suites, and two builds in one directory can't run at once.
+ * What reaches the purge endpoint in each CACHE_PURGE_MODE, in real
+ * `next start` processes against a GCS emulator (fake-gcs-server in CI; runs
+ * only with CACHE_GCS_API_ENDPOINT set). One process per mode, each with its
+ * own bucket and its own purge endpoint. This suite runs as its own step in CI
+ * because this suite builds the same app as the other suites, and two builds in
+ * one directory can't run at once.
  */
 
 import { spawn, type ChildProcess } from 'child_process'
@@ -35,7 +37,8 @@ interface Instance {
   requests: string[]
 }
 
-/** The purges an instance sent: decoded paths and keys, each as often as sent, and full purges. */
+/** The purges an instance sent: decoded paths and keys, each as often as
+ * sent, and full purges. */
 function purgesOf(instance: Instance): { paths: string[]; keys: string[]; full: number } {
   const decode = (segment: string) => decodeURIComponent(decodeURIComponent(segment))
   const after = (marker: string) =>
@@ -151,7 +154,8 @@ describeWithEmulator('CACHE_PURGE_MODE: what reaches the purge endpoint', () => 
   describe.each(MODES)('%s', (mode) => {
     const instance = () => instances[mode]
 
-    /** Clears the recorded requests, sends `revalidation`, and waits for the second purge of `key`. */
+    /** Clears the recorded requests, sends `revalidation`, and waits for the
+     * second purge of `key`. */
     async function revalidate(query: string, key: string) {
       instance().requests.length = 0
       expect((await get(`${instance().base}/api/revalidate?${query}`)).status).toBe(200)
@@ -164,7 +168,8 @@ describeWithEmulator('CACHE_PURGE_MODE: what reaches the purge endpoint', () => 
       const page = '/skey/stale' // revalidate = 1
       await get(`${instance().base}${page}`)
       await sleep(1500)
-      await get(`${instance().base}${page}`) // stale: regenerated in the background, then stored
+      // Stale: regenerated in the background, then stored.
+      await get(`${instance().base}${page}`)
       await waitFor('the ISR purge', () => {
         const { paths, keys } = purgesOf(instance())
         return paths.includes(page) || keys.includes(`_N_T_${page}`)
@@ -190,18 +195,21 @@ describeWithEmulator('CACHE_PURGE_MODE: what reaches the purge endpoint', () => 
       }
     })
 
-    // On Next.js 15 the GCS handler answers 404 for this on-demand page (generateStaticParams
-    // returning []), with this handler and with the one on main, so this case runs on Next.js 16 only.
+    // On Next.js 15 the GCS handler answers 404 for this on-demand page
+    // (generateStaticParams returning []), with this handler and with the
+    // handler on main, so this case runs on Next.js 16 only.
     const itWithOnDemandPages = nextMajor >= 16 ? it : it.skip
 
     itWithOnDemandPages('purges revalidateTag of a tag the app set, and again once every instance has applied it', async () => {
       const page = '/skey/tagged/a'
       await get(`${instance().base}${page}`)
-      // Revalidated only once tags.json lists the page and the write's own check has run. After
-      // each write the handler reads the stored revalidations and purges by path any page whose
-      // tag was revalidated around when it was added (paths and both), so a revalidation stored
-      // before that read is purged a third time, which is not what this test counts. Keys mode
-      // makes no such purge and writes no tags.json, so it doesn't wait.
+      // Revalidated only once tags.json lists the page and the write's own
+      // check has run. After each write the handler reads the stored
+      // revalidations and purges by path any page whose tag was revalidated
+      // around when it was added (paths and both), so a revalidation stored
+      // before that read is purged a third time, which is not what this test
+      // counts. Keys mode makes no such purge and writes no tags.json, so the
+      // test does not wait.
       if (mode !== 'keys') {
         await waitFor('tags.json to list the page', async () => (await tagsMapKeys(instance(), 'skey-posts')).length > 0)
         await sleep(1000)

@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest';
 import type { BuildMetaStore, RevalidationStore, UseCacheTagStore } from '../../src/stores/types.js';
 
 /**
- * What every implementation of a store must do, run against each one in
- * contract.test.ts. A new backend passes these before a handler uses it.
+ * What every implementation of a store must do, run against each
+ * implementation in contract.test.ts. A new backend passes these tests before
+ * a handler uses it.
  */
 
 /** Opens handles onto one backend; two handles stand in for two instances. */
@@ -98,7 +99,7 @@ export function revalidationStoreContract(name: string, create: () => Revalidati
       expect((await backend.open().load()).revalidations).toEqual({ posts: { expired: 1, at: 1 } });
     });
 
-    it('prunes the given tags older than the cutoff, and malformed ones', async () => {
+    it('prunes the given tags older than the cutoff, and malformed tags', async () => {
       const backend = create();
       backend.seed({
         old: { expired: 1, at: 1 },

@@ -30,20 +30,27 @@ import type { Logger } from './logger.js';
  */
 
 /**
- * How long a lock lasts without renewal: long enough for a holder whose CPU is throttled between
- * requests to renew it.
+ * How long a lock lasts without renewal: long enough for a holder whose CPU
+ * is throttled between requests to renew the lock.
  */
 export const LOCK_TTL_MS = 60_000;
-/** How often the holder renews the lock and records its progress; the job object takes about one write per second. */
+/**
+ * How often the holder renews the lock and records its progress; the job
+ * object takes about one write per second.
+ */
 export const RENEW_INTERVAL_MS = 15_000;
 /** Runs that retry a failed CDN purge before the job gives up on it. */
 export const MAX_PURGE_RUNS = 5;
 /**
- * Wait after a failed background purge before the next, doubling each time. Every instance checks
- * about once a minute, so without the wait the instances would use up every retry within seconds.
+ * Wait after a failed background purge before the next, doubling each time.
+ * Every instance checks about once a minute, so without the wait the
+ * instances would use up every retry within seconds.
  */
 export const PURGE_RETRY_DELAY_MS = 60_000;
-/** How often a run logs its progress; a large delete under throttled CPU can run for most of an hour. */
+/**
+ * How often a run logs its progress; a large delete under throttled CPU can
+ * run for most of an hour.
+ */
 export const PROGRESS_LOG_INTERVAL_MS = 5 * 60_000;
 
 export interface CleanupTotals {
@@ -160,7 +167,10 @@ interface Decided {
 
 const objectGeneration = (file: File) => String(file.metadata?.generation ?? 0);
 
-/** Whether `removals` were saved by a run of `job`, not by a run of another job, also one for the same build. */
+/**
+ * Whether `removals` were saved by a run of `job`, not by a run of another
+ * job, even a job for the same build.
+ */
 const isJobsRemovals = (removals: PruneRemovals | null, job: CleanupJob): removals is PruneRemovals =>
   removals?.keep === job.keep && removals.createdAt === job.createdAt;
 
@@ -270,8 +280,10 @@ export class RouteCacheCleanup {
     this.lastCheck = this.now();
     this.running = this.run(keep)
       .catch((error) => {
-        // Each instance checks about once a minute, so during a GCS outage every instance would log an
-        // error every minute. A permission problem does not go away on its own, so it is an error.
+        // Each instance checks about once a minute, so during a GCS outage
+        // every instance would log an error every minute. A permission problem
+        // does not go away on its own, so a permission problem is logged
+        // as an error.
         const message = 'Could not take the route cache clean-up job; the next check retries it:';
         if (isDenied([errorLabel(error)])) {
           this.config.log.error(message, error);
@@ -320,8 +332,9 @@ export class RouteCacheCleanup {
     const totals = () => addRun(base, progress, this.now() - started);
 
     // Take the job as stored now, which must still be ours: another instance
-    // of this build may have noted a failed purge on it (createCleanupJob),
-    // which is kept. Any other change, or its removal, means we lost it.
+    // of this build may have noted a failed purge on the job
+    // (createCleanupJob), which is kept. Any other change, or the job's
+    // removal, means this run lost the job.
     const adopt = async () => {
       const { value, generation: current } = await readJsonObject<CleanupJob>(jobBucket, jobKey);
       if (value?.owner !== this.owner || value.keep !== keep) {
@@ -376,7 +389,8 @@ export class RouteCacheCleanup {
         renewedInPage = true;
       }
     };
-    // Give up the lock, keeping the progress, so a later instance resumes without waiting for it to expire.
+    // Give up the lock, keeping the progress, so a later instance resumes
+    // without waiting for the lock to expire.
     const release = (update: Partial<CleanupJob> = {}) =>
       writeJsonObject(
         jobBucket,
@@ -520,8 +534,8 @@ export class RouteCacheCleanup {
           }
         );
       if (!removed) {
-        // The job changed since this run's last write: the run lost it, unless another instance only
-        // noted a failed purge on it.
+        // The job changed since this run's last write: the run lost the job,
+        // unless another instance only noted a failed purge on the job.
         await adopt();
         if (!job.purgePending) {
           throw new LostJobError();
@@ -555,7 +569,8 @@ export class RouteCacheCleanup {
           : released
             ? `${when} resumes it after ${cursor ?? 'the start'}`
             : `${when} resumes it from the last recorded object`;
-      // Failed deletes are counted, not thrown, so a run never stops on one; only a denied listing gets a hint.
+      // Failed deletes are counted, not thrown, so a run never stops on a
+      // failed delete; only a denied listing gets a hint.
       const hints =
         error instanceof ListPrefixError && isDenied(labels) ? (this.config.failureHints?.(labels) ?? []) : [];
       const text = [
@@ -572,11 +587,13 @@ export class RouteCacheCleanup {
   }
 
   /**
-   * Remove the tags map's route keys whose entries are not `keep`'s. Each key is decided as the
-   * listing reaches its object's name; the decisions are saved, then removed in one write. A page
-   * cached after its key was decided, by this build or a newer one that replaced the job, does not
-   * change the map (the key is still there), so a second listing adds back every decided key whose
-   * object changed since. Later runs use the saved decisions, as the map may no longer have their keys.
+   * Remove the tags map's route keys whose entries are not `keep`'s. Each key
+   * is decided as the listing reaches its object's name; the decisions are
+   * saved, then removed in one write. A page cached after its key was decided,
+   * by this build or a newer build that replaced the job, does not change the
+   * map (the key is still there), so a second listing adds back every decided
+   * key whose object changed since. Later runs use the saved decisions, as the
+   * map may no longer have their keys.
    */
   private async pruneTagsMap(job: CleanupJob, check: () => Promise<void>): Promise<void> {
     const { tagsMap, jobBucket, removalsKey } = this.config;
@@ -611,7 +628,7 @@ export class RouteCacheCleanup {
           }
           const { value: theirs } = await readJsonObject<PruneRemovals>(jobBucket, removalsKey);
           if (!isJobsRemovals(theirs, job)) {
-            await check(); // another job's: this one was most likely replaced
+            await check(); // another job's: this job was most likely replaced
             throw error;
           }
           decided = fromSaved(theirs);
@@ -630,9 +647,10 @@ export class RouteCacheCleanup {
       throw new Error(`removing ${removed} route keys from ${tagsMap.location} is not stored yet`);
     }
 
-    // Once its removals are stored, a run adds back even after losing the job: its removals may have
-    // been written to tags.json after the instance that took over added keys back. Adding back only
-    // adds keys, so it needs no lock.
+    // Once the removals are stored, a run adds back even after losing the job:
+    // the removals may have been written to tags.json after the instance that
+    // took over added keys back. Adding back only adds keys, so adding back
+    // needs no lock.
     let lost: LostJobError | undefined;
     const checkOrNoteLost = async () => {
       if (lost) {
@@ -720,14 +738,18 @@ export class RouteCacheCleanup {
     return decided;
   }
 
-  /** Take the lock on `keep`'s job, or null when there is none, it is another build's, or it is held. */
+  /**
+   * Take the lock on `keep`'s job, or null when there is none, the job is
+   * another build's, or the lock is held.
+   */
   private async acquire(keep: string): Promise<{ job: CleanupJob; generation: string | number } | null> {
     const { jobKey, log } = this.config;
     const jobBucket = await this.config.jobBucket;
     const { value, generation } = await readJsonObject<CleanupJob>(jobBucket, jobKey);
     if (!value) {
       if (String(generation) !== '0') {
-        // Not valid JSON: nothing can resume it, so remove it; the next deploy deletes what it left.
+        // Not valid JSON: no run can resume the job, so the job object is
+        // removed; the next deploy deletes what the job left behind.
         log.warn(`Route cache clean-up job ${jobKey} is not valid JSON; removing it`);
         await jobBucket
           .file(jobKey)
@@ -741,7 +763,8 @@ export class RouteCacheCleanup {
       return null;
     }
     if (value.pruned && value.purgePending && (value.purgeRetryAt ?? 0) > this.now()) {
-      // Only the purge is left, and it is not due: taking the lock would only write the job.
+      // Only the purge is left, and the purge is not due: taking the lock
+      // would only write the job.
       log.debug(`Route cache clean-up for build ${keep}: the CDN purge retry is not due yet`);
       return null;
     }

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 
-// Middleware rewrites for the Surrogate-Key integration tests: which path's keys a rewritten response gets.
+// Middleware rewrites for the Surrogate-Key integration tests. Each rewrite
+// checks which path's keys a rewritten response gets.
 const DESTINATIONS: Record<string, string> = {
   '/skey-mw/rw': '/api/skey-rw/7',
   '/skey-mw/ssr': '/skey-ssr',

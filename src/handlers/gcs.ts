@@ -112,7 +112,7 @@ const MISSED_REVALIDATION_SKEW_MS = 2000;
 
 // After a revalidation is stored, every instance applies it at its next cache
 // read once the refresh interval has passed; the margin covers that read's GCS
-// round trip (up to 1 s, less with a shorter interval).
+// round trip (up to 1s, less with a shorter interval).
 const MAX_APPLY_MARGIN_MS = 1000;
 
 // How long after a read of revalidations from other instances starts the cache
@@ -142,7 +142,8 @@ const newBuildPurgeRetries = new Map<string, Promise<{ success: boolean }>>();
 /**
  * Whether a route entry stamped with `generation` belongs to the running build.
  * A process that can't read its build ID serves any entry, as before stamping:
- * its fallback generation is unique, so it would otherwise never hit.
+ * its fallback generation is unique, so its route entries would otherwise
+ * never hit.
  */
 function isCurrentGeneration(generation: unknown): boolean {
   const current = getProcessGeneration();
@@ -193,7 +194,7 @@ function recordServed(routePath: string): void {
 /**
  * Purge keys this process just made visible in the tags map whose tags were
  * revalidated after they were added: a revalidateTag elsewhere read the map
- * before they landed. Keys mode writes no map, so it never gets here.
+ * before they were flushed. Keys mode writes no map, so it never gets here.
  */
 async function purgeMissedRevalidations(
   added: FlushedKey[],
@@ -221,8 +222,9 @@ async function purgeMissedRevalidations(
   gcsLog.debug(`Purging edge paths revalidated before their keys were flushed: ${summarizeList(list)}`);
   clearer.clearPathsInBackground(list, `revalidated before flush: ${summarizeList(list)}`);
 
-  // Purge again once every instance serves the revalidated entry, so one that
-  // has not refreshed yet cannot put the old page back in the CDN.
+  // Purge again once every instance serves the revalidated entry, so an
+  // instance that has not refreshed yet cannot put the old page back in
+  // the CDN.
   const latest = Math.max(...added.flatMap(({ tags }) => tags.map((tag) => revalidations.get(tag)?.at ?? 0)));
   const due = latest + applyDelayMs(revalidations);
   if (due > Date.now()) {
@@ -238,18 +240,19 @@ async function readTagsSnapshot(bucket: BucketRef, tagsMapKey: string): Promise<
 export interface FlushTagsMappingOptions {
   /**
    * How long to keep retrying a failed flush (the shared object accepts one
-   * write per second, so several instances shutting down together take turns).
-   * Default 8000 ms, inside Cloud Run's 10 s SIGTERM grace period.
+   * write per second, so several instances shutting down together write one
+   * at a time).
+   * Default 8000ms, inside Cloud Run's 10s SIGTERM grace period.
    */
   timeoutMs?: number;
 }
 
 /**
  * Write every pending tag-mapping update in this process now, retrying until
- * `timeoutMs`, and send the CDN re-purges it still owes. Next.js exits on SIGTERM itself, so the handler cannot hook
- * shutdown; an app that sets NEXT_MANUAL_SIG_HANDLE and handles the signal can
- * call this before exiting so the last interval's updates are not lost. Never
- * rejects.
+ * `timeoutMs`, and send the CDN re-purges it still owes. Next.js exits on
+ * SIGTERM itself, so the handler cannot hook shutdown; an app that sets
+ * NEXT_MANUAL_SIG_HANDLE and handles the signal can call this before exiting
+ * so the last interval's updates are not lost. Never rejects.
  *
  * Only sees buffers in this module instance. Code bundled by Next (routes,
  * instrumentation) may carry its own copy of the package and see none; call it
@@ -332,10 +335,7 @@ export interface GcsCacheHandlerStores {
   buildMeta?: BuildMetaStore;
 }
 
-/**
- * Google Cloud Storage cache handler for production/Pantheon environments.
- * Stores cache entries in a GCS bucket.
- */
+/** Cache handler that stores entries in a Google Cloud Storage bucket. */
 export class GcsCacheHandler extends BaseCacheHandler {
   private readonly bucketName: string;
   private readonly bucket: Promise<Bucket>;
@@ -405,7 +405,7 @@ export class GcsCacheHandler extends BaseCacheHandler {
       resolveRevalidationsMaxAgeDays(); // warns at startup about a bad value
     }
 
-    // Initialize asynchronously (constructors can't be async) -- stored via
+    // Initialize asynchronously (constructors can't be async), stored via
     // setInitPromise() so get()/set() can await it before touching the store.
     this.setInitPromise(this.initialize().catch(() => {}));
   }
@@ -424,8 +424,9 @@ export class GcsCacheHandler extends BaseCacheHandler {
         prefix: this.routeCachePrefix,
         generationOf: routeObjectGeneration,
         concurrency: () => resolveDeleteConcurrency(),
-        // Limited, because the clean-up holds a lock while it waits and the queue may be paused or
-        // sending this purge again. No answer in time counts as a failure, so a later run sends it.
+        // Limited, because the clean-up holds a lock while it waits and the
+        // queue may be paused or sending this purge again. An answer that does
+        // not come in time counts as a failure, so a later run sends it.
         purge: edgeCacheClearer
           ? async () => {
               // Recorded as failed on its first answer, but the queue may have got it through since.
@@ -476,7 +477,8 @@ export class GcsCacheHandler extends BaseCacheHandler {
   /**
    * Not supported: a whole-map write built from an earlier read cannot be made
    * safe against concurrent flushes. Exists only because BaseCacheHandler
-   * declares it; updateTagsMapping is overridden so nothing reaches it.
+   * declares it; updateTagsMapping is overridden, so writeTagsMapping is never
+   * called.
    */
   protected async writeTagsMapping(_tagsMapping: Record<string, string[]>): Promise<void> {
     throw new Error('GcsCacheHandler.writeTagsMapping is not supported; tag updates go through the shared TagsBuffer');
@@ -521,7 +523,7 @@ export class GcsCacheHandler extends BaseCacheHandler {
 
   protected async readCacheEntry(cacheKey: string, cacheType: CacheEntryType): Promise<CacheHandlerValue | null> {
     // Picks up a clean-up whose instance stopped, at most once per lock
-    // lifetime per process; not awaited. One read, a 404 when there is none.
+    // lifetime per process; not awaited. One read, a 404 when no job exists.
     if (cacheType === 'route' && !isBuildPhase() && !isFallbackGeneration(getProcessGeneration())) {
       void this.cleanup.resume(getProcessGeneration());
     }
@@ -811,11 +813,10 @@ export class GcsCacheHandler extends BaseCacheHandler {
     affectedKeys: string[],
     published = true
   ): Promise<void> {
-    // Runs on every revalidation, including soft ones (durations.expire in the
-    // future): the CDN edge cache has no concept of "stale-while-revalidate"
-    // for tag invalidation, so it must be cleared immediately whenever a tag
-    // is revalidated, even though the origin's own stored entry is intentionally
-    // kept servable in the interim (see BaseCacheHandler.revalidateTag).
+    // Runs on every revalidation, including soft ones (durations.expire in
+    // the future): the CDN has no stale-while-revalidate for tag
+    // invalidation, so it is cleared at once, although the origin keeps the
+    // stored entry servable (see BaseCacheHandler.revalidateTag).
     if (!this.edgeCacheClearer) {
       return;
     }
@@ -943,12 +944,12 @@ export class GcsCacheHandler extends BaseCacheHandler {
   }
 
   /**
-   * Called when a route cache entry is set (ISR page update).
-   * Clears the edge cache for this specific route so users get the fresh version.
-   * In keys and both modes, an App Router entry is purged by the `_N_T_<path>` tag
-   * Next gives every response for its URL, which covers its RSC and prefetch
-   * variants too. Keys mode then sends no path, unless the entry does not carry
-   * that tag. A Pages Router entry is purged by path in every mode.
+   * Called when a route cache entry is set (ISR page update): clears the edge
+   * cache for that route. In keys and both modes, an App Router entry is
+   * purged by the `_N_T_<path>` tag Next gives every response for its URL,
+   * which covers its RSC and prefetch variants too. Keys mode then sends no
+   * path, unless the entry does not carry the `_N_T_<path>` tag. A Pages
+   * Router entry is purged by path in every mode.
    */
   protected override onRouteCacheSet(cacheKey: string, kind?: string, tags: readonly string[] = []): void {
     if (!this.edgeCacheClearer) {
@@ -995,9 +996,7 @@ export class GcsCacheHandler extends BaseCacheHandler {
 // Standalone functions for API usage
 // ============================================================================
 
-/**
- * Get cache statistics for the GCS-based cache.
- */
+/** Gets cache statistics for the GCS-based cache. */
 export async function getSharedCacheStats(options: SharedCacheStatsOptions = {}): Promise<CacheStats> {
   const bucketName = process.env.CACHE_BUCKET;
   if (!bucketName) {
@@ -1176,9 +1175,7 @@ async function readStoredBuildMeta(bucket: Bucket, key: string): Promise<BuildMe
   return JSON.parse(data.toString()) as BuildMeta;
 }
 
-/**
- * Clear all cache entries for the GCS-based cache.
- */
+/** Clears all entries of the GCS-based cache, except static routes. */
 export async function clearSharedCache(): Promise<number> {
   const bucketName = process.env.CACHE_BUCKET;
   if (!bucketName) {
@@ -1198,7 +1195,7 @@ export async function clearSharedCache(): Promise<number> {
   let clearedCount = 0;
 
   try {
-    // Clear fetch cache (data cache - always clearable)
+    // Clear fetch cache (data cache, always clearable)
     clearedCount += await clearGcsFetchCache(bucket, bucketName, fetchCachePrefix, 'fetch');
 
     // Clear route cache (skip static routes)

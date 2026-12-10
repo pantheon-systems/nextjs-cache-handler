@@ -15,7 +15,8 @@ export const MAX_DELETE_CONCURRENCY = 200;
 /** Attempts per page listing; transient failures only. */
 export const LIST_ATTEMPTS = 3;
 
-// Backoff before retrying: a listing waits 1 s then 2 s, a page's failed deletes 1 s.
+// Backoff before retrying: a listing waits 1s then 2s, a page's failed
+// deletes 1s.
 let retryBaseDelayMs = 1000;
 
 /** @internal Test hook. */
@@ -94,9 +95,10 @@ export class ListPrefixError extends Error {
 }
 
 /**
- * Pages of objects under `prefix` in name order, `pageSize` at a time, holding one page at once; with
- * `startOffset` the listing starts at that name (inclusive). A transient listing failure is retried with
- * backoff; one that keeps failing, or a permanent one (403), throws ListPrefixError.
+ * Pages of objects under `prefix` in name order, `pageSize` at a time, holding
+ * one page at once; with `startOffset` the listing starts at that name
+ * (inclusive). A transient listing failure is retried with backoff. A listing
+ * that keeps failing, or fails permanently (403), throws ListPrefixError.
  */
 export async function* listPrefixPages(
   bucketRef: BucketRef,
@@ -156,12 +158,12 @@ export interface DeletePrefixOptions {
   concurrency?: number;
   /** Delete only matching objects (e.g. static-route preservation). */
   shouldDelete?: (file: File) => boolean;
-  /** Start listing after this object name, to resume an earlier run from the last one it reached. */
+  /** Start listing after this object name, to resume an earlier run. */
   startAfter?: string;
   /**
    * Delete an object only if it is still the version listed (its GCS
-   * generation), so one rewritten after the listing is kept and counted as
-   * `changed`.
+   * generation), so an object rewritten after the listing is kept and
+   * counted as `changed`.
    */
   ifUnchanged?: boolean;
   /** Called after each page is listed, before its deletes; may throw to stop. */
@@ -180,7 +182,7 @@ export interface DeletePrefixProgress {
   changed: number;
   failed: number;
   failures: Record<string, number>;
-  /** Name of the last object of the last finished page; a later run can resume from it with `startOffset`. */
+  /** Last object of the last finished page; a later run can resume from it. */
   lastName?: string;
 }
 
@@ -190,7 +192,7 @@ export interface DeletePrefixResult {
   deleted: number;
   /** Left alone by `shouldDelete`. */
   skipped: number;
-  /** Rewritten after it was listed, so kept (`ifUnchanged`). */
+  /** Objects rewritten after the listing are kept (`ifUnchanged`). */
   changed: number;
   /** Still not deleted after a retry (transient errors) or at once (others). */
   failed: number;

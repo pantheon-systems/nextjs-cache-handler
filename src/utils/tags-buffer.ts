@@ -22,7 +22,8 @@ export interface TagsBufferConfig {
   readTagsMapping: () => Promise<TagsMappingSnapshot>;
   /**
    * Write the mapping, conditional on the generation still matching. Must
-   * reject with an error whose `code` is 412 when it does not.
+   * reject with an error whose `code` is 412 when the generation no longer
+   * matches.
    */
   writeTagsMapping: (tagsMapping: TagsMapping, generation: string | number) => Promise<void>;
   /** Handler name for logging */
@@ -32,7 +33,8 @@ export interface TagsBufferConfig {
   /**
    * How long updates may stay pending through failed flushes before the batch
    * is dropped (with an error log). Default: 10 minutes. Age-based rather than
-   * attempt-based so a fast retry loop (e.g. a shutdown flush) cannot trip it.
+   * attempt-based so a fast retry loop (e.g. a shutdown flush) cannot cause a
+   * drop.
    */
   maxPendingAgeMs?: number;
   /** How many 412 conflicts a single flush re-reads and retries through. Default: 3 */
@@ -208,7 +210,8 @@ export class TagsBuffer {
   }
 
   /**
-   * The mapping as it will look once pending updates land, without writing.
+   * The mapping as it will look once pending updates are applied, without
+   * writing.
    * Lets readers see queued updates without forcing a flush (and a write).
    */
   overlay(mapping: TagsMapping): TagsMapping {
@@ -221,7 +224,7 @@ export class TagsBuffer {
   }
 
   /**
-   * Start a flush if one is due (interval elapsed, not backing off, nothing in
+   * Start a flush if one is due (interval elapsed, not backing off, no flush in
    * flight). Returns the flush promise so a caller running inside a request can
    * await it; Cloud Run may not grant CPU to timers between requests.
    */

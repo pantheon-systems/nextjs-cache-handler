@@ -7,14 +7,12 @@ import { resetBuildInvalidationCheck } from '../../src/handlers/base.js';
 import { tagsManifest } from 'next/dist/server/lib/incremental-cache/tags-manifest.external.js';
 
 /**
- * Regression test for the build-time prerender read-through (BaseCacheHandler.get).
+ * Tests the build-time prerender read-through (BaseCacheHandler.get).
  *
- * A statically prerendered route/handler is emitted at build to
- * `<serverDistDir>/app/<key>.body` + `.meta` and never written through our
- * handler. Before the fix our store missed those and Next regenerated the route
- * at runtime, discarding build-time `'use cache'` values (the
- * use-cache-metadata-route-handler e2e case: `sentinel=runtime` instead of
- * `buildtime`). We now read-through to Next's built-in FileSystemCache on a miss.
+ * A prerendered route is emitted at build to `<serverDistDir>/app/<key>.body`
+ * and `.meta`, and never written through our handler. On a miss we read
+ * through to Next's built-in FileSystemCache, so build-time `'use cache'`
+ * values are not discarded by a runtime re-render.
  */
 describe('BaseCacheHandler build-prerender fallback', () => {
   let tempDir: string;
@@ -128,13 +126,13 @@ describe('BaseCacheHandler build-prerender fallback', () => {
     const result = await handler.get('/sitemap.xml', { kind: 'APP_ROUTE' } as any);
 
     // Next.js 16.4 treats an entry past `expire` (a year by default) as expired
-    // and re-renders it, so a 1980 age must not reach it.
+    // and re-renders the entry, so the 1980 age must not reach Next.js.
     expect(result).not.toBeNull();
     expect(result!.lastModified).toBeGreaterThanOrEqual(before);
     expect(result!.lastModified).toBeLessThanOrEqual(Date.now());
     expect(Buffer.from((result?.value as any).body).toString('utf8')).toContain('sentinel=buildtime');
 
-    // Every later read gives the same age: it is the build's, not the request's.
+    // Every later read gives the same age: the build's age, not the request's.
     const again = await handler.get('/sitemap.xml', { kind: 'APP_ROUTE' } as any);
     expect(again!.lastModified).toBe(result!.lastModified);
   });
