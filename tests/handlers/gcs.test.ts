@@ -97,6 +97,14 @@ function tagsMappingSaves() {
 // Mock fetch for edge cache
 vi.stubGlobal('fetch', vi.fn());
 
+// Written for paths mode, the default before keys. Keys mode is set where a test needs it.
+beforeEach(() => {
+  process.env.CACHE_PURGE_MODE = 'paths';
+});
+afterEach(() => {
+  delete process.env.CACHE_PURGE_MODE;
+});
+
 describe('GcsCacheHandler', () => {
   let originalCacheBucket: string | undefined;
   let originalProxyEndpoint: string | undefined;

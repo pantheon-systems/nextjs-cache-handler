@@ -412,7 +412,7 @@ Requests per second are not limited; per-tenant limits are left to the platform.
 ## 5. Cache tags on responses (Surrogate-Key)
 
 A key purge (`DELETE /keys/TAG`, section 4) removes only CDN copies stored with that tag as a key.
-With `CACHE_SURROGATE_KEYS=on` (read per request), `src/utils/surrogate-keys.ts` puts the tags of the
+Unless `CACHE_SURROGATE_KEYS=off` (read per request), `src/utils/surrogate-keys.ts` puts the tags of the
 cache entries each response was built from in a `Surrogate-Key` header, so a tag's key purge removes
 every page built from that tag. With the switch off, a tag's key purge removes only pages whose app
 set the tag as a `Surrogate-Key` itself; path and full purges work either way.
@@ -484,15 +484,44 @@ most 2,048 characters, is remembered: requests for paths that do not exist, and 
 push real pages out. A path's entry is updated at each `writeHead` and when the response finishes, so
 tags recorded after the headers were sent serve the next request.
 
-**Keys mode (`CACHE_PURGE_MODE=keys`).** For sites that rely on key purges alone. It does
-not change which purges are sent. `resolvePurgeMode()` reads the setting: `paths` (the default) and `both`
-send the same purges, and `keys` without `CACHE_SURROGATE_KEYS=on` becomes `both`, with a warning, because
-no response would carry its tags for a key purge to match. A response with a positive `s-maxage` is sent as
+**Responses outside the response cache.** A response with no recorded tags and no `x-nextjs-cache`
+header never went through Next's response cache (a route handler, API route or `getServerSideProps`
+page that set its own `s-maxage`, or a `public/` file given one by `headers()`), so it can have no
+Next tags. `untaggedResponseTags()` gives it three sets, spelled as `revalidatePath()` spells them:
+- `pathTags()` of the URL: the tags `getDerivedTags` in `next/dist/server/lib/implicit-tags.js` gives an
+  App Router response, built from the URL (`_N_T_/layout`, `_N_T_<prefix>/layout` for each path prefix
+  including the whole path, and `_N_T_<path>`; `_N_T_/` and `_N_T_/index` for the home page), plus
+  `_N_T_<path>/page`, which Next does not give a URL but `revalidatePath(path, 'page')` sends, and which
+  paths mode reached by purging the path.
+- `routeFileTags()` of `match.definition.page` from Next's request metadata
+  (`Symbol.for('NextInternalRequestMeta')` on the Node request): `getDerivedTags` of the App Router route
+  file, such as `/api/products/[id]/route`, so `revalidatePath()` of a dynamic route reaches the response.
+  A Pages Router page (no `/page` or `/route` suffix) gets none, as in Next.
+- `pathTags()` of `rewrittenPathname` from the same metadata, which Next 16 sets after a rewrite in
+  `next.config` or middleware and Next 15 does not.
+
+When the request has no metadata, a warning is logged once per process and only the URL's tags are
+given. `revalidationPath()` first removes `basePath` and turns `/_next/data/<buildId>/<page>.json` into
+the page's path; Next removes both from the request URL in some code paths and not others, so either
+form is accepted. These tags are added to the app's own keys, are not remembered in `recent` (they come
+from the request each time), and are counted in `pathKeysAdded`. In the `sent` map, each URL of a route
+adds its own 3 keys (its layout, path and `/page` tags, about 315 bytes for `/api/products/57`) and
+shares the rest, so the 4 MB map holds the keys of about 13,000 such URLs before it forgets the least
+recently sent. A response that has `x-nextjs-cache` but no recorded tags (a shared render whose
+`recent` entry is gone, or Next 15 recording tags only after the headers went out) may have data
+tags, so it gets no path tags and keys mode sends it as `private, no-store`.
+
+**Keys mode (`CACHE_PURGE_MODE=keys`, the default).** For sites that rely on key purges alone.
+`resolvePurgeMode()` reads the setting: unset or unknown gives `keys`, or `paths` when
+`CACHE_SURROGATE_KEYS=off`; `paths` and `both` send the same purges; and `keys` set with
+`CACHE_SURROGATE_KEYS=off` becomes `both`, with a warning, because no response would carry its tags for
+a key purge to match. A response with a positive `s-maxage` is sent as
 `private, no-store` when its keys would not cover it:
 
 | Reason | Where |
 |---|---|
-| No tags captured and no `Surrogate-Key` or `Cache-Tag` set by the app, except under `/_next/static/` and the image optimizer (`/_next/image`), which a new build's full purge covers | `setSurrogateKey` |
+| Served from Next's response cache (`x-nextjs-cache`) with no tags recorded, and no `Surrogate-Key` or `Cache-Tag` set by the app, except under `/_next/static/` and the image optimizer (`/_next/image`), which a new build's full purge covers | `setSurrogateKey` |
+| A path tag is not valid (a path with a comma or space, or over 256 characters) | `setSurrogateKey` |
 | A tag, or a key the app set, is not valid | `setSurrogateKey` |
 | The tags are over either limit | `setSurrogateKey` |
 | Setting the header threw | `failClosed` |

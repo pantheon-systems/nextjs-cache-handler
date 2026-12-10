@@ -67,6 +67,14 @@ const scenarios: Array<[string, string | undefined, string, boolean]> = [
   ['23 first run, no meta', undefined, 'build-A', false],
 ];
 
+// Written for paths mode, the default before keys. Keys mode is set where a test needs it.
+beforeEach(() => {
+  process.env.CACHE_PURGE_MODE = 'paths';
+});
+afterEach(() => {
+  delete process.env.CACHE_PURGE_MODE;
+});
+
 describe('GcsCacheHandler build invalidation', () => {
   beforeEach(() => {
     for (const k of Object.keys(store)) delete store[k];

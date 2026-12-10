@@ -14,12 +14,16 @@ import {
   SURROGATE_KEY_MAX_BYTES,
   tagsFromHeaders,
   pagesRouterTags,
+  pathTags,
+  routeFileTags,
+  sentKeysSizeForTests,
   getSurrogateKeyMetrics,
   flushSurrogateKeyMetrics,
   lastSentWithKey,
   rememberSentKeys,
 } from '../../src/utils/surrogate-keys.js';
 import { resetPurgeModeWarningsForTests } from '../../src/edge/purge-mode.js';
+import { resetSiteUrlConfigForTests } from '../../src/utils/site-urls.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -168,6 +172,58 @@ describe('surrogate-keys helpers', () => {
     expect(pagesRouterTags('/caf%C3%A9')).toEqual(['_N_T_/caf%C3%A9']);
   });
 
+  it('derives the path and layout tags Next gives an App Router response for its URL', () => {
+    expect(pathTags('/api/x')).toEqual([
+      '_N_T_/layout',
+      '_N_T_/api/layout',
+      '_N_T_/api/x/layout',
+      '_N_T_/api/x',
+      '_N_T_/api/x/page',
+    ]);
+    expect(pathTags('/api/x/')).toEqual(pathTags('/api/x'));
+    expect(pathTags('/a')).toEqual(['_N_T_/layout', '_N_T_/a/layout', '_N_T_/a', '_N_T_/a/page']);
+    // revalidatePath('/', 'page') sends `_N_T_/page`.
+    expect(pathTags('/')).toEqual(['_N_T_/layout', '_N_T_/', '_N_T_/index', '_N_T_/page']);
+    expect(pathTags('')).toEqual(pathTags('/'));
+    // Spelled as revalidatePath spells them: only runs outside printable ASCII are encoded.
+    expect(pathTags('/café/menu')).toEqual([
+      '_N_T_/layout',
+      '_N_T_/caf%C3%A9/layout',
+      '_N_T_/caf%C3%A9/menu/layout',
+      '_N_T_/caf%C3%A9/menu',
+      '_N_T_/caf%C3%A9/menu/page',
+    ]);
+    expect(pathTags('/caf%C3%A9/menu')).toEqual(pathTags('/café/menu'));
+  });
+
+  it('derives the tags Next gives an App Router route file', () => {
+    expect(routeFileTags('/blog/[slug]/page')).toEqual([
+      '_N_T_/layout',
+      '_N_T_/blog/layout',
+      '_N_T_/blog/[slug]/layout',
+      '_N_T_/blog/[slug]/page',
+    ]);
+    expect(routeFileTags('/api/products/[id]/route')).toEqual([
+      '_N_T_/layout',
+      '_N_T_/api/layout',
+      '_N_T_/api/products/layout',
+      '_N_T_/api/products/[id]/layout',
+      '_N_T_/api/products/[id]/route',
+    ]);
+    expect(routeFileTags('/page')).toEqual(['_N_T_/layout', '_N_T_/page']);
+    // Route groups stay in the file's path, as Next keeps them.
+    expect(routeFileTags('/(shop)/cart/page')).toEqual([
+      '_N_T_/layout',
+      '_N_T_/(shop)/layout',
+      '_N_T_/(shop)/cart/layout',
+      '_N_T_/(shop)/cart/page',
+    ]);
+    // Pages Router pages and API routes have no implicit tags in Next.
+    expect(routeFileTags('/blog/[slug]')).toEqual([]);
+    expect(routeFileTags('/api/hello')).toEqual([]);
+    expect(routeFileTags('')).toEqual([]);
+  });
+
   it('ignores tags recorded outside a request', () => {
     expect(() => recordResponseTags(['outside'])).not.toThrow();
   });
@@ -180,6 +236,8 @@ describe('surrogate-keys capture', () => {
   beforeEach(() => {
     uninstallSurrogateKeyCapture();
     process.env.CACHE_SURROGATE_KEYS = 'on';
+    // Written for paths mode, the default before keys. Keys mode is set where a test needs it.
+    process.env.CACHE_PURGE_MODE = 'paths';
     installSurrogateKeyCapture();
   });
 
@@ -194,8 +252,14 @@ describe('surrogate-keys capture', () => {
     }
   });
 
-  it('is off unless CACHE_SURROGATE_KEYS=on', async () => {
-    for (const value of [undefined, 'off', 'experimental']) {
+  it('is on unless CACHE_SURROGATE_KEYS=off', async () => {
+    for (const [value, expected] of [
+      [undefined, 'posts'],
+      ['on', 'posts'],
+      ['experimental', 'posts'],
+      ['off', null],
+      [' OFF ', null],
+    ] as const) {
       if (value === undefined) {
         delete process.env.CACHE_SURROGATE_KEYS;
       } else {
@@ -208,7 +272,7 @@ describe('surrogate-keys capture', () => {
           res.end('ok');
         },
         async (base) => {
-          expect(await surrogateKey(`${base}/a`)).toBeNull();
+          expect(await surrogateKey(`${base}/a`)).toBe(expected);
         }
       );
     }
@@ -235,6 +299,7 @@ describe('surrogate-keys capture', () => {
 
     uninstallSurrogateKeyCapture();
     ENV.forEach((name) => delete process.env[name]);
+    process.env.CACHE_SURROGATE_KEYS = 'off';
     const withoutModule = await responses();
     expect(withoutModule[0].headers).toContain('Cache-Control: s-maxage=60, stale-while-revalidate=300');
 
@@ -244,7 +309,7 @@ describe('surrogate-keys capture', () => {
 
   it('starts capturing when the switch is turned on after install', async () => {
     uninstallSurrogateKeyCapture();
-    delete process.env.CACHE_SURROGATE_KEYS;
+    process.env.CACHE_SURROGATE_KEYS = 'off';
     installSurrogateKeyCapture();
     process.env.CACHE_SURROGATE_KEYS = 'on';
 
@@ -408,6 +473,8 @@ describe('surrogate-keys capture', () => {
         if (req.headers['x-render'] === '1') {
           recordResponseTags(['_N_T_/shared', 'posts']);
         }
+        // Served through Next's response cache, as a shared render is.
+        res.setHeader('x-nextjs-cache', 'HIT');
         res.setHeader('Cache-Control', 's-maxage=60');
         res.end('ok');
       },
@@ -427,6 +494,8 @@ describe('surrogate-keys capture', () => {
           // 380 keys of 20 characters: about 26 KB of heap by the handler's estimate.
           recordResponseTags(Array.from({ length: 380 }, (_, i) => `${req.url}-${i}`.padEnd(20, 'k')));
         }
+        // Served through Next's response cache, as a shared render is.
+        res.setHeader('x-nextjs-cache', 'HIT');
         res.setHeader('Cache-Control', 's-maxage=60');
         res.end('ok');
       },
@@ -524,6 +593,7 @@ describe('surrogate-keys capture', () => {
           req.url === '/invalid' ? ['posts', 'my tag'] : Array.from({ length: 400 }, (_, i) => `t${i}`)
         );
       }
+      res.setHeader('x-nextjs-cache', 'HIT');
       res.setHeader('Cache-Control', 's-maxage=60');
       res.end('ok');
     };
@@ -554,6 +624,7 @@ describe('surrogate-keys capture', () => {
             recordResponseTags(['posts']);
           }
           res.statusCode = req.url === '/missing' ? 404 : 200;
+          res.setHeader('x-nextjs-cache', 'HIT');
           res.setHeader('Cache-Control', req.url === '/private' ? 'private, no-store' : 's-maxage=60');
           res.end('ok');
         },
@@ -583,6 +654,7 @@ describe('surrogate-keys capture', () => {
     it('remembers tags recorded after the response was sent, as Next 15 records them', async () => {
       await withServer(
         (req, res) => {
+          res.setHeader('x-nextjs-cache', req.headers['x-render'] === '1' ? 'MISS' : 'HIT');
           res.setHeader('Cache-Control', 's-maxage=60');
           res.end('ok');
           if (req.headers['x-render'] === '1') {
@@ -723,12 +795,13 @@ describe('surrogate-keys capture', () => {
         // 50 tags of 200 characters: under the key cap, about 10 KB joined.
         recordResponseTags(Array.from({ length: 50 }, (_, i) => `t${String(i).padStart(2, '0')}`.padEnd(200, 'x')));
       }
-      if (req.url === '/follower') {
-        res.setHeader('x-nextjs-cache', 'HIT');
+      // Pages come through Next's response cache, which sends x-nextjs-cache; /api/data does not.
+      if (req.url?.startsWith('/page-') || req.url === '/follower') {
+        res.setHeader('x-nextjs-cache', req.url === '/follower' ? 'HIT' : 'MISS');
       }
       if (req.url === '/explicit') {
         recordResponseTags([]);
-        res.writeHead(200, { 'Cache-Control': 's-maxage=60' });
+        res.writeHead(200, { 'Cache-Control': 's-maxage=60', 'x-nextjs-cache': 'MISS' });
       } else {
         res.setHeader('Cache-Control', 's-maxage=60');
       }
@@ -753,7 +826,7 @@ describe('surrogate-keys capture', () => {
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
     });
 
-    it('keeps an untagged response cacheable when the app set its own Surrogate-Key', async () => {
+    it('keeps an untagged response cacheable when the app set its own Surrogate-Key, with its path keys', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       const appKeys: Handler = (req, res) => {
         if (req.url === '/write-head') {
@@ -767,13 +840,15 @@ describe('surrogate-keys capture', () => {
       await withServer(appKeys, async (base) => {
         for (const path of ['/set-header', '/write-head']) {
           expect(await cacheControl(`${base}${path}`)).toBe('s-maxage=60');
-          expect(await surrogateKey(`${base}${path}`)).toBe('product-7 products');
+          expect(await surrogateKey(`${base}${path}`)).toBe(
+            `_N_T_/layout _N_T_${path} _N_T_${path}/layout _N_T_${path}/page product-7 products`
+          );
         }
       });
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
     });
 
-    it('keeps an untagged response cacheable when the app set its own Cache-Tag', async () => {
+    it('keeps an untagged response cacheable when the app set its own Cache-Tag, with its path keys', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       const appTags: Handler = (_req, res) => {
         res.setHeader('Cache-Control', 's-maxage=60');
@@ -782,7 +857,9 @@ describe('surrogate-keys capture', () => {
       };
       await withServer(appTags, async (base) => {
         expect(await cacheControl(`${base}/a`)).toBe('s-maxage=60');
-        expect(await surrogateKey(`${base}/a`)).toBe('product-7 products');
+        expect(await surrogateKey(`${base}/a`)).toBe(
+          '_N_T_/a _N_T_/a/layout _N_T_/a/page _N_T_/layout product-7 products'
+        );
       });
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
     });
@@ -800,7 +877,7 @@ describe('surrogate-keys capture', () => {
       expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
     });
 
-    it('sends a cacheable page with no tags as private, no-store and counts it', async () => {
+    it('sends a cacheable page from the response cache with no tags as private, no-store and counts it', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       await withServer(server, async (base) => {
         expect(await cacheControl(`${base}/page-no-tags`)).toBe('private, no-store');
@@ -871,12 +948,102 @@ describe('surrogate-keys capture', () => {
       });
     });
 
-    it('sends a cacheable response the handler never saw, such as a dynamic route handler, as private, no-store', async () => {
+    it('gives a cacheable response from outside the response cache, such as a route handler, its path and layout keys', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
       await withServer(server, async (base) => {
-        expect(await cacheControl(`${base}/api/data`)).toBe('private, no-store');
+        expect(await cacheControl(`${base}/api/data`)).toBe('s-maxage=60');
+        expect(await surrogateKey(`${base}/api/data?page=2`)).toBe(
+          '_N_T_/api/data _N_T_/api/data/layout _N_T_/api/data/page _N_T_/api/layout _N_T_/layout'
+        );
       });
-      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(1);
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(0);
+      expect(getSurrogateKeyMetrics().pathKeysAdded).toBe(2);
+      expect(lastSentWithKey('_N_T_/api/data')).toBeDefined();
+    });
+
+    it('gives a Pages Router data route the keys of its page', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await surrogateKey(`${base}/_next/data/build-1/blog/post.json`)).toBe(
+          '_N_T_/blog/layout _N_T_/blog/post _N_T_/blog/post/layout _N_T_/blog/post/page _N_T_/layout'
+        );
+        expect(await surrogateKey(`${base}/_next/data/build-1/index.json`)).toBe(
+          '_N_T_/ _N_T_/index _N_T_/layout _N_T_/page'
+        );
+      });
+    });
+
+    it('leaves basePath out of the keys, as revalidatePath does', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skey-basepath-'));
+      fs.mkdirSync(path.join(dir, '.next'));
+      fs.writeFileSync(
+        path.join(dir, '.next', 'required-server-files.json'),
+        JSON.stringify({ config: { basePath: '/docs' } })
+      );
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+      resetSiteUrlConfigForTests();
+      try {
+        await withServer(server, async (base) => {
+          expect(await surrogateKey(`${base}/docs/api/x`)).toBe(
+            '_N_T_/api/layout _N_T_/api/x _N_T_/api/x/layout _N_T_/api/x/page _N_T_/layout'
+          );
+          expect(await surrogateKey(`${base}/docs`)).toBe('_N_T_/ _N_T_/index _N_T_/layout _N_T_/page');
+          // Next has already removed basePath from some request URLs.
+          expect(await surrogateKey(`${base}/api/x`)).toBe(
+            '_N_T_/api/layout _N_T_/api/x _N_T_/api/x/layout _N_T_/api/x/page _N_T_/layout'
+          );
+          expect(await surrogateKey(`${base}/docs/_next/data/build-1/a.json`)).toBe(
+            '_N_T_/a _N_T_/a/layout _N_T_/a/page _N_T_/layout'
+          );
+        });
+      } finally {
+        cwd.mockRestore();
+        resetSiteUrlConfigForTests();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('sends a response from outside the response cache whose path is not valid as a key as private, no-store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      await withServer(server, async (base) => {
+        expect(await cacheControl(`${base}/api/a,b`)).toBe('private, no-store');
+        expect(await cacheControl(`${base}/api/${'x'.repeat(300)}`)).toBe('private, no-store');
+      });
+      expect(getSurrogateKeyMetrics().noStoreOverrides).toBe(2);
+    });
+
+    it('gives such a response its path keys outside keys mode too, without remembering them as sent in paths mode', async () => {
+      for (const mode of ['paths', 'both']) {
+        process.env.CACHE_PURGE_MODE = mode;
+        await withServer(server, async (base) => {
+          expect(await cacheControl(`${base}/api/${mode}`)).toBe('s-maxage=60');
+          expect(await surrogateKey(`${base}/api/${mode}`)).toBe(
+            [
+              `_N_T_/api/${mode}`,
+              `_N_T_/api/${mode}/layout`,
+              `_N_T_/api/${mode}/page`,
+              '_N_T_/api/layout',
+              '_N_T_/layout',
+            ]
+              .sort()
+              .join(' ')
+          );
+        });
+      }
+      expect(lastSentWithKey('_N_T_/api/paths')).toBeUndefined();
+      expect(lastSentWithKey('_N_T_/api/both')).toBeDefined();
+    });
+
+    it('uses keys mode, with path keys for untagged responses, when neither switch is set', async () => {
+      delete process.env.CACHE_PURGE_MODE;
+      delete process.env.CACHE_SURROGATE_KEYS;
+      await withServer(server, async (base) => {
+        expect(await surrogateKey(`${base}/api/data`)).toBe(
+          '_N_T_/api/data _N_T_/api/data/layout _N_T_/api/data/page _N_T_/api/layout _N_T_/layout'
+        );
+        expect(await cacheControl(`${base}/page-no-tags`)).toBe('private, no-store');
+      });
     });
 
     it('leaves build output alone, which has no tags by design', async () => {
@@ -986,7 +1153,7 @@ describe('surrogate-keys capture', () => {
     });
 
     it('leaves a response that started before capture loaded alone outside keys mode', async () => {
-      delete process.env.CACHE_PURGE_MODE;
+      process.env.CACHE_PURGE_MODE = 'paths';
       uninstallSurrogateKeyCapture();
       let release!: () => void;
       const loaded = new Promise<void>((resolve) => (release = resolve));
@@ -1007,12 +1174,8 @@ describe('surrogate-keys capture', () => {
     });
 
     it('changes nothing outside keys mode, where path purges still cover the page', async () => {
-      for (const mode of [undefined, 'paths', 'both']) {
-        if (mode === undefined) {
-          delete process.env.CACHE_PURGE_MODE;
-        } else {
-          process.env.CACHE_PURGE_MODE = mode;
-        }
+      for (const mode of ['paths', 'both']) {
+        process.env.CACHE_PURGE_MODE = mode;
         await withServer(server, async (base) => {
           expect(await cacheControl(`${base}/page-no-tags`)).toBe('s-maxage=60');
           expect(await cacheControl(`${base}/page-many-tags`)).toBe('s-maxage=60');
@@ -1027,8 +1190,115 @@ describe('surrogate-keys capture', () => {
     });
   });
 
+  describe('keys from Next.js request metadata, for responses without Next tags', () => {
+    const NEXT_REQUEST_META = Symbol.for('NextInternalRequestMeta');
+    // The metadata Next sets on the request, by URL: the route file that served it and, after a rewrite (Next 16),
+    // the path it was rewritten to.
+    const routes: Record<string, { page?: string; rewrittenPathname?: string } | null> = {
+      '/api/products/7': { page: '/api/products/[id]/route' },
+      '/deals/7': { page: '/api/products/[id]/route', rewrittenPathname: '/api/products/7' },
+      '/blog/hello': { page: '/blog/[slug]' },
+      '/no-match': {},
+      '/no-meta': null,
+    };
+    const server: Handler = (req, res) => {
+      const url = req.url?.split('?')[0] ?? '';
+      // Any other /api/products/<id> is served by the same route file.
+      const route =
+        url in routes ? routes[url] : url.startsWith('/api/products/') ? { page: '/api/products/[id]/route' } : null;
+      if (route) {
+        (req as unknown as Record<symbol, unknown>)[NEXT_REQUEST_META] = {
+          ...(route.page ? { match: { definition: { page: route.page } } } : {}),
+          ...(route.rewrittenPathname ? { rewrittenPathname: route.rewrittenPathname } : {}),
+        };
+      }
+      res.setHeader('Cache-Control', 's-maxage=60');
+      res.end('ok');
+    };
+
+    beforeEach(() => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+    });
+
+    it('adds the tags of the App Router route file that served the response', async () => {
+      await withServer(server, async (base) => {
+        expect((await surrogateKey(`${base}/api/products/7`))?.split(' ')).toEqual(
+          [
+            '_N_T_/layout',
+            '_N_T_/api/layout',
+            '_N_T_/api/products/layout',
+            '_N_T_/api/products/7/layout',
+            '_N_T_/api/products/7',
+            '_N_T_/api/products/7/page',
+            '_N_T_/api/products/[id]/layout',
+            '_N_T_/api/products/[id]/route',
+          ].sort()
+        );
+      });
+    });
+
+    it('adds the keys of the path a rewrite sent the request to', async () => {
+      await withServer(server, async (base) => {
+        const keys = (await surrogateKey(`${base}/deals/7`))?.split(' ');
+        expect(keys).toEqual(expect.arrayContaining(['_N_T_/deals/7', '_N_T_/deals/7/page', '_N_T_/deals/layout']));
+        expect(keys).toEqual(
+          expect.arrayContaining(['_N_T_/api/products/7', '_N_T_/api/products/7/page', '_N_T_/api/products/[id]/route'])
+        );
+      });
+    });
+
+    it('adds no route-file tags for a Pages Router page, or when Next matched no route', async () => {
+      await withServer(server, async (base) => {
+        expect(await surrogateKey(`${base}/blog/hello`)).toBe(
+          '_N_T_/blog/hello _N_T_/blog/hello/layout _N_T_/blog/hello/page _N_T_/blog/layout _N_T_/layout'
+        );
+        expect(await surrogateKey(`${base}/no-match`)).toBe(
+          '_N_T_/layout _N_T_/no-match _N_T_/no-match/layout _N_T_/no-match/page'
+        );
+      });
+    });
+
+    it('warns once per process when the request has no Next.js metadata, and gives the URL its keys', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await withServer(server, async (base) => {
+          await surrogateKey(`${base}/blog/hello`);
+          await surrogateKey(`${base}/no-match`);
+          expect(warn).not.toHaveBeenCalled();
+          expect(await surrogateKey(`${base}/no-meta`)).toBe(
+            '_N_T_/layout _N_T_/no-meta _N_T_/no-meta/layout _N_T_/no-meta/page'
+          );
+          await surrogateKey(`${base}/no-meta?again`);
+        });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0][0])).toContain('Next.js request metadata not found');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('remembers 3 new keys as sent for each URL of a dynamic route, so the 4 MB map holds over 13,000 of them', async () => {
+      await withServer(server, async (base) => {
+        await surrogateKey(`${base}/api/products/1`);
+        const first = sentKeysSizeForTests();
+        // Each further URL of the route adds its own layout, path and /page keys; the rest it shares.
+        for (let id = 2; id <= 101; id++) {
+          await surrogateKey(`${base}/api/products/${id}`);
+        }
+        const after = sentKeysSizeForTests();
+        expect(after.keys - first.keys).toBe(300);
+        const bytesPerUrl = (after.bytes - first.bytes) / 100;
+        // 3 keys of 21 to 29 characters, at 80 bytes of heap each beyond their characters.
+        expect(bytesPerUrl).toBeLessThan(320);
+        expect(Math.floor((4 * 1024 * 1024) / bytesPerUrl)).toBeGreaterThan(13_000);
+      });
+    });
+  });
+
   describe('per-response warnings', () => {
+    // A page from the response cache whose tags were not recorded.
     const untagged: Handler = (_req, res) => {
+      res.setHeader('x-nextjs-cache', 'HIT');
       res.setHeader('Cache-Control', 's-maxage=60');
       res.end('ok');
     };
@@ -1177,6 +1447,7 @@ describe('surrogate-keys capture', () => {
           responsesWithKeys: 5,
           keysPerResponse: { le1: 1, le5: 2, le50: 2 },
           truncations: 1,
+          pathKeysAdded: 0,
           noStoreOverrides: 0,
           staleKeptOutOfCdn: 1,
         });

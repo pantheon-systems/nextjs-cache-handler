@@ -2,17 +2,28 @@
 
 ## Unreleased
 
+### Changed: what upgrading changes
+
+Revalidations now purge the CDN by key by default, and the tag-to-keys mapping (`cache/tags/tags.json`) is no longer written. To keep the earlier behaviour, set `CACHE_PURGE_MODE=paths` (path purges, `tags.json` written, `Surrogate-Key` still sent) or `CACHE_SURROGATE_KEYS=off` (no `Surrogate-Key`, and path purges). With the defaults:
+
+- A response that Next.js served from its response cache with no tags recorded for it is sent as `private, no-store`, as are responses whose tags are over the `Surrogate-Key` limits or not valid as keys. The `[SurrogateKeys] … sent as private, no-store` warning names the path.
+- `revalidatePath('/', 'layout')` purges the `_N_T_/layout` key instead of the whole CDN. Files under `/_next/static/` stay cached, and so does a response whose only keys are the app's own.
+- `revalidatePath()` reaches more of the responses that have no Next.js cache entry (a route handler, API route or `getServerSideProps` page that sets its own `s-maxage`). `revalidatePath('/api/products', 'layout')` purges every such response under `/api/products`, where `paths` purged only the URL `/api/products`. `revalidatePath()` of a dynamic route, such as `revalidatePath('/api/products/[id]', 'layout')`, purges each response an App Router route file under it served, where `paths` purged nothing. On Next.js 16, `revalidatePath()` of a rewrite's destination also purges such a response at the URL the visitor requested, where `paths` purged only the destination's URL.
+- A page served from the cache through a rewrite (`rewrites` in `next.config`, or middleware) is now purged at the URL the visitor requested when its destination is revalidated, because it carries the destination's tags. `paths` purged only the destination's URL.
+- Switching back to `paths` or `both` later uses a `tags.json` that lacks what was cached in keys mode: purge the whole CDN cache then.
+
 ### Added
 
-- `CACHE_SURROGATE_KEYS=on` puts each CDN-cacheable response's Next.js cache tags in a `Surrogate-Key` header, so the key purges `revalidateTag()` sends match the page at the CDN. Off by default. Pages Router pages get `_N_T_<pathname>`. See [Cache tags as Surrogate-Key](README.md#cache-tags-as-surrogate-key).
+- Each CDN-cacheable response carries its Next.js cache tags in a `Surrogate-Key` header, so the key purges `revalidateTag()` and `revalidatePath()` send match the page at the CDN. On by default; `CACHE_SURROGATE_KEYS=off` turns it off. Pages Router pages get `_N_T_<pathname>`. See [Cache tags as Surrogate-Key](README.md#cache-tags-as-surrogate-key).
+- A CDN-cacheable response that Next.js did not serve from its response cache (a route handler, API route or `getServerSideProps` page that sets its own `s-maxage`) gets the tags Next.js gives an App Router response for its URL (`_N_T_/layout`, a layout tag for each path segment, and `_N_T_<pathname>`), plus `_N_T_<pathname>/page`, the tags Next.js derives from the App Router route file that served it (such as `_N_T_/api/products/[id]/route`), and on Next.js 16 the URL tags of a rewrite's destination. `revalidatePath()` of its path, of its route, or of a layout above either, then purges it at the CDN. A `/_next/data` JSON route gets its page's tags, and `basePath` is left out. When Next.js's request data isn't found, a warning is logged once per process and the response gets its URL's tags only.
 - `CACHE_SURROGATE_KEYS_MAX` sets the most keys in one header (default `380`, minimum `1`, maximum `385`). The header is also limited to 8,000 bytes, because Cloud Run drops a longer header line and the CDN then stores the page without keys.
-- `CACHE_PURGE_MODE` chooses what a revalidation purges at the CDN: `paths` (default), `both` or `keys`, case ignored. 
+- `CACHE_PURGE_MODE` chooses what a revalidation purges at the CDN: `keys` (default), `paths` or `both`, case ignored. 
   - `paths` purges the affected pages' URLs and each tag as a key, as before. 
   - With `keys`, `revalidateTag()` and `revalidatePath()` purge each tag as a key alone, without reading the tag-to-keys mapping, and `revalidatePath('/', 'layout')` purges the `_N_T_/layout` key instead of the whole CDN. 
   - When a process reads another process's revalidation, `keys` purges each revalidated tag it sent in a `Surrogate-Key` since then, and no paths; `both` adds those key purges to the path purges. Each process remembers the keys it sent within about 4 MB of memory. 
   - ISR regeneration of an App Router page purges its `_N_T_<path>` key in `keys` mode instead of its path, and both in `both` mode; Pages Router pages are purged by path in every mode. 
-  - `keys` needs `CACHE_SURROGATE_KEYS=on`: without it, the handler uses `both`. Any other value uses `paths`.
-- `CACHE_PURGE_MODE=keys` sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or it has no tags and no `Surrogate-Key` or `Cache-Tag` of its own. 
+  - Unset, or any other value, gives `keys`, or `paths` with `CACHE_SURROGATE_KEYS=off`. `keys` set with `CACHE_SURROGATE_KEYS=off` uses `both`.
+- `CACHE_PURGE_MODE=keys` sends a response with a positive `s-maxage` as `private, no-store` when its tags can't all go out as keys, or Next.js served it from its response cache with no tags recorded and it has no `Surrogate-Key` or `Cache-Tag` of its own. 
   - A `Surrogate-Key` or `Cache-Tag` the app sets keeps a response cacheable on any route; `Cache-Tag`'s tags are added to `Surrogate-Key`. Files under `/_next/static/` and optimized images are left as they are.
 - `CACHE_STALE_NO_CDN=on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, except optimized images. Off by default.
 - `dist/utils/surrogate-keys.js` can be preloaded with `NODE_OPTIONS=--import`, so requests that start before Next.js loads the cache handler are tagged too.
@@ -24,14 +35,14 @@
 *New warnings:*
 
 - `[SurrogateKeys] <path>: Surrogate-Key truncated to <n> keys (limit <max> keys or 8000 bytes)`, `[SurrogateKeys] <path>: <n> tags not valid as Surrogate-Key keys were left out` and `[SurrogateKeys] <path>: sent as private, no-store (<reason>), so the CDN keeps no copy it can't purge by key`, each as a JSON line with `"severity": "WARNING"`, at most once per path per minute and 100 times a minute in all. The metrics line counts every one.
-- `[PurgeMode] CACHE_PURGE_MODE="<value>" is not one of paths, both, keys; using paths`, once per value per server process.
-- `[PurgeMode] CACHE_PURGE_MODE=keys needs CACHE_SURROGATE_KEYS=on, or no cached response carries its tags for a key purge to match; using both`, once per server process.
+- `[PurgeMode] CACHE_PURGE_MODE="<value>" is not one of paths, both, keys; using keys` (`using paths` with `CACHE_SURROGATE_KEYS=off`), once per value per server process.
+- `[PurgeMode] CACHE_PURGE_MODE=keys needs Surrogate-Key capture, which CACHE_SURROGATE_KEYS=off turns off: no cached response would carry its tags for a key purge to match; using both`, once per server process.
 - `Could not set Surrogate-Key:`, `Could not mark the response no-store:`, `Could not check a response before its headers:`, `Could not check the responses in flight:`, `Could not record response tags:` and `Could not record the tags of <key>:`
 - `[SharedRevalidations] CACHE_REVALIDATIONS_MAX_AGE_DAYS="<value>" is not a positive number of days; using 31` and `[SharedRevalidations] CACHE_REVALIDATIONS_MAX_AGE_DAYS=<days> is not more than the cache bucket's 30-day lifecycle: …`, once per value per server process, when the first cache handler is constructed.
 
 *Added:*
 
-- One JSON line every 60 s per server process, `nextjs-cache-handler surrogate-key metrics`, with `responsesWithKeys`, `keysPerResponse`, `truncations`, `noStoreOverrides` and `staleKeptOutOfCdn`. Not logged when all are zero.
+- One JSON line every 60 s per server process, `nextjs-cache-handler surrogate-key metrics`, with `responsesWithKeys`, `keysPerResponse`, `truncations`, `pathKeysAdded`, `noStoreOverrides` and `staleKeptOutOfCdn`. Not logged when all are zero.
 - `<path>: Surrogate-Key with <n> keys` and `<path>: stale response kept out of the CDN` (debug).
 
 *Changed:*

@@ -163,7 +163,7 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     let server: Server
 
     beforeAll(async () => {
-      server = await start(3302, {})
+      server = await start(3302, { CACHE_SURROGATE_KEYS: 'off' })
       await get(`${server.base}/skey/isr?warm=1`)
     })
 
@@ -246,16 +246,92 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       expect(response.headers.get('surrogate-key')).toBeNull()
     })
 
-    it('sends dynamic responses that set their own s-maxage as private, no-store', async () => {
+    it('gives dynamic responses that set their own s-maxage the keys of their URL and App Router route file', async () => {
       const page = await fetch(`${server.base}/skey-ssr`)
       const buildId = /"buildId":"([\w-]+)"/.exec(await page.text())?.[1]
       expect(buildId).toBeDefined()
-      expect(cacheControlOf(page)).toBe('private, no-store')
-      for (const path of ['/api/skey-dyn', '/api/skey-api', `/_next/data/${buildId}/skey-ssr.json`]) {
+      // A Pages Router page: Next gives its route file no tags.
+      const ssrKeys = ['_N_T_/layout', '_N_T_/skey-ssr', '_N_T_/skey-ssr/layout', '_N_T_/skey-ssr/page']
+      expect(cacheControlOf(page)).toMatch(/s-maxage=\d+/)
+      expect(keysOf(page).sort()).toEqual(ssrKeys)
+      const expected: Record<string, string[]> = {
+        // An App Router route handler: its URL's keys and its route file's /route tag.
+        '/api/skey-dyn': [
+          '_N_T_/api/layout',
+          '_N_T_/api/skey-dyn',
+          '_N_T_/api/skey-dyn/layout',
+          '_N_T_/api/skey-dyn/page',
+          '_N_T_/api/skey-dyn/route',
+          '_N_T_/layout',
+        ],
+        '/api/skey-api': [
+          '_N_T_/api/layout',
+          '_N_T_/api/skey-api',
+          '_N_T_/api/skey-api/layout',
+          '_N_T_/api/skey-api/page',
+          '_N_T_/layout',
+        ],
+        // A data route gets its page's keys, so revalidatePath('/skey-ssr') reaches both.
+        [`/_next/data/${buildId}/skey-ssr.json`]: ssrKeys,
+      }
+      for (const [path, keys] of Object.entries(expected)) {
         const response = await get(`${server.base}${path}`)
         expect(response.status).toBe(200)
-        expect(cacheControlOf(response)).toBe('private, no-store')
-        expect(response.headers.get('surrogate-key')).toBeNull()
+        expect(cacheControlOf(response)).toMatch(/s-maxage=\d+/)
+        expect(cacheControlOf(response)).not.toMatch(/no-store/)
+        expect(keysOf(response).sort()).toEqual(keys)
+      }
+    })
+
+    it('gives a route handler of a dynamic route its route file’s tags, so revalidatePath() of the route reaches it', async () => {
+      const response = await get(`${server.base}/api/skey-rw/3`)
+      expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+      expect(keysOf(response).sort()).toEqual(
+        [
+          '_N_T_/layout',
+          '_N_T_/api/layout',
+          '_N_T_/api/skey-rw/layout',
+          '_N_T_/api/skey-rw/3/layout',
+          '_N_T_/api/skey-rw/3',
+          '_N_T_/api/skey-rw/3/page',
+          '_N_T_/api/skey-rw/[id]/layout',
+          '_N_T_/api/skey-rw/[id]/route',
+        ].sort()
+      )
+    })
+
+    // Rewrites in next.config and middleware. Next.js says to call revalidatePath() with the destination.
+    it('gives a cached page reached through a rewrite the destination’s keys, from its cache entry', async () => {
+      for (const path of ['/skey-alias/isr', '/skey-mw/isr']) {
+        const response = await get(`${server.base}${path}`)
+        expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+        expect(keysOf(response)).toContain('_N_T_/skey/isr')
+        expect(keysOf(response).some((key) => key.includes('skey-alias') || key.includes('skey-mw'))).toBe(false)
+      }
+    })
+
+    // Next 15 does not record the path a rewrite sent the request to; Next 16 does.
+    it('gives an untagged response reached through a rewrite the keys of the visitor’s URL, its route file, and on Next 16 its destination', async () => {
+      const routeFile = ['_N_T_/api/skey-rw/[id]/layout', '_N_T_/api/skey-rw/[id]/route']
+      const cases: Record<string, { destination: string; routeFile: string[] }> = {
+        '/skey-alias/rw': { destination: '/api/skey-rw/7', routeFile },
+        '/skey-mw/rw': { destination: '/api/skey-rw/7', routeFile },
+        '/skey-alias/ssr': { destination: '/skey-ssr', routeFile: [] },
+        '/skey-mw/ssr': { destination: '/skey-ssr', routeFile: [] },
+      }
+      for (const [path, expected] of Object.entries(cases)) {
+        const response = await get(`${server.base}${path}`)
+        expect(cacheControlOf(response)).toMatch(/s-maxage=60/)
+        const keys = keysOf(response)
+        const own = ['_N_T_/layout', `_N_T_${path}`, `_N_T_${path}/layout`, `_N_T_${path}/page`]
+        expect(keys).toEqual(expect.arrayContaining([...own, ...expected.routeFile]))
+        const { destination } = expected
+        const destinationKeys = [`_N_T_${destination}`, `_N_T_${destination}/layout`, `_N_T_${destination}/page`]
+        if (nextMajor >= 16) {
+          expect(keys).toEqual(expect.arrayContaining(destinationKeys))
+        } else {
+          expect(keys.filter((key) => destinationKeys.includes(key))).toEqual([])
+        }
       }
     })
 
