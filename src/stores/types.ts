@@ -54,6 +54,12 @@ export interface BuildMeta {
   timestamp: number;
   /** When the build's prerenders were written (see loadBuildTime); absent before 0.13.1. */
   builtAt?: number;
+  /**
+   * The Surrogate-Key the build's responses carry (see build-key.ts), which the
+   * next build purges in place of the whole site. Absent when they carry none:
+   * recorded by an earlier version, or with CACHE_SURROGATE_KEYS=off.
+   */
+  buildKey?: string;
 }
 
 /** Stored build metadata that isn't a JSON object counts as an unknown previous build. */

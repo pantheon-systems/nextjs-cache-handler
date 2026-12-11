@@ -103,7 +103,7 @@ the handlers purge the CDN:
 | `revalidatePath('/', 'layout')` | the key `_N_T_/layout`, which every App Router page carries |
 | ISR regeneration of an App Router page | the page's `_N_T_<path>` key |
 | ISR regeneration of a Pages Router page | the page's URL and its `/_next/data/…json` URL |
-| A deploy | the whole CDN cache for the site, once the new build starts |
+| A deploy | the previous build's key, once the new build starts; see [Deploys](#deploys) |
 
 A revalidation is purged twice: at once, and again about 2 seconds later
 (`CACHE_TAGS_REFRESH_INTERVAL_MS` plus up to 1 second), once every instance
@@ -143,10 +143,15 @@ it was built from:
   tags are added to it. A purge matches keys exactly, case included.
 - **Tags that can't be keys are left out:** empty, longer than 256 characters,
   or containing anything but printable ASCII without spaces and commas.
-- **At most `CACHE_SURROGATE_KEYS_MAX` keys (default 380) and 8,000 bytes.**
-  Cloud Run drops a response header line over 8,192 bytes; the CDN would then
-  store the page with no keys, and no purge would remove it before it
-  expires.
+- **The build's key** (`_NCH_BUILD_` and 16 hex characters, a hash of the
+  build ID and deployment ID), which the next deploy purges. Optimized images
+  the CDN stores (`public` with a positive `max-age`) carry only this key.
+  Files under `/_next/static/` carry none: their names change with their
+  content.
+- **At most `CACHE_SURROGATE_KEYS_MAX` keys (default 380), the build's key
+  included, and 8,000 bytes.** Cloud Run drops a response header line over
+  8,192 bytes; the CDN would then store the page with no keys, and no purge
+  would remove it before it expires.
 
 With the default `keys` mode, a response with a positive `s-maxage` is sent as
 `private, no-store` instead, so the CDN keeps no copy a key purge can't reach,
@@ -232,8 +237,21 @@ export async function POST(request: Request) {
 
 ## Deploys
 
-When a new build starts serving, its first request waits for one purge of the
-whole CDN cache (at most 10 seconds). Then:
+When a new build starts serving, its first request waits for one purge (at
+most 10 seconds) of the previous build's key, which every response of that
+build the CDN could store carries. The rest of the CDN cache stays. The handler
+purges the whole CDN cache instead when:
+
+- the previous build recorded no key: the first deploy after upgrading from a
+  version without build keys, or a build that ran with
+  `CACHE_SURROGATE_KEYS=off`;
+- `CACHE_DEPLOY_PURGE=full` is set.
+
+A response sent before the capture module loaded (see [Cache tags as
+`Surrogate-Key`](#cache-tags-as-surrogate-key)) carries no build key, so a
+deploy's key purge does not remove it; preloading the module closes that gap.
+A refused purge is sent again, first by the purge queue and then by the
+background clean-up, as the same purge. Then:
 
 - page and route handler entries of earlier builds are no longer served, and
   are deleted from the bucket in the background, a page of 1,000 objects at a
@@ -245,7 +263,7 @@ The handler tells builds apart by `.next/BUILD_ID` and, when one is set, the
 deployment ID, so start the server from the directory that contains `.next`.
 If the build ID can't be read, the handler logs a warning and can't detect
 deploys, and the `'use cache'` handler purges the whole CDN cache each time a
-process starts.
+process starts. Responses then carry no build key.
 
 The background delete needs delete permission on the bucket. It logs a warning
 when it finishes (`Route cache clean-up for build … finished`), and an error
@@ -262,7 +280,8 @@ stay in the bucket.
 | `CACHE_DEBUG` | off | `true` or `1` logs each cache read, write, hit and miss. |
 | `CACHE_PURGE_MODE` | `keys` | `keys`, `paths` or `both`; see [Purge modes](#purge-modes). Another value logs a warning and uses the default. `keys` with `CACHE_SURROGATE_KEYS=off` logs a warning and uses `both`. |
 | `CACHE_SURROGATE_KEYS` | on | `off` stops adding the `Surrogate-Key` header and makes `paths` the default mode. |
-| `CACHE_SURROGATE_KEYS_MAX` | `380` | Most keys in one `Surrogate-Key` header, from `1` to `385`. |
+| `CACHE_SURROGATE_KEYS_MAX` | `380` | Most keys in one `Surrogate-Key` header, the build's key included, from `1` to `385`. |
+| `CACHE_DEPLOY_PURGE` | `key` | `full` makes a deploy purge the whole CDN cache instead of the previous build's key; see [Deploys](#deploys). Another value logs a warning and uses `key`. |
 | `CACHE_STALE_NO_CDN` | off | `on` sends a response Next.js marks `x-nextjs-cache: STALE` as `public, max-age=0, must-revalidate`, so the CDN never stores a page known to be stale. Raises origin load for stale-while-revalidate pages. |
 | `CACHE_PURGE_CONCURRENCY` | `10` | Purge requests in flight per process, `1` to `200`. |
 | `CACHE_PURGE_MAX_PATHS` | `200` | URL purges waiting per process before one whole-cache purge replaces them. |

@@ -14,9 +14,11 @@ import {
   PURGE_NOT_CONFIRMED,
   PURGE_WAIT_MS,
   createEdgeCacheClearer,
+  previousBuildKeyToPurge,
+  purgeForNewBuild,
   settledWithin,
 } from '../edge/edge-cache-clear.js';
-import { resolvePurgeMode } from '../edge/purge-mode.js';
+import { resolveDeployPurge, resolvePurgeMode } from '../edge/purge-mode.js';
 import { resetPurgeQueuesForTests } from '../edge/purge-queue.js';
 import { getStaticRoutes } from '../utils/static-routes.js';
 import {
@@ -428,14 +430,16 @@ export class GcsCacheHandler extends BaseCacheHandler {
         // queue may be paused or sending this purge again. An answer that does
         // not come in time counts as a failure, so a later run sends it.
         purge: edgeCacheClearer
-          ? async () => {
+          ? async (purgeKey) => {
               // Recorded as failed on its first answer, but the queue may have got it through since.
               const queueRetry = newBuildPurgeRetries.get(key);
               newBuildPurgeRetries.delete(key);
               if (queueRetry && (await settledWithin(queueRetry, PURGE_WAIT_MS))?.success) {
                 return true;
               }
-              return (await settledWithin(edgeCacheClearer.nukeCache(), PURGE_WAIT_MS))?.success ?? false;
+              // The purge the build was recorded with: its previous build's key, or the whole site.
+              const retry = purgeKey ? edgeCacheClearer.clearBuildKey(purgeKey) : edgeCacheClearer.nukeCache();
+              return (await settledWithin(retry, PURGE_WAIT_MS))?.success ?? false;
             }
           : undefined,
         tagsMap: this.cleanupTagsMap(),
@@ -616,8 +620,20 @@ export class GcsCacheHandler extends BaseCacheHandler {
     // could race a still-cached previous-build page. Bounded by PURGE_WAIT_MS,
     // and only for the first answer: a refused purge is sent again by the queue,
     // but the request is not held for that. A failure, or no answer by then, is
-    // recorded on the job and retried in the background as well.
-    const sent = this.edgeCacheClearer?.nukeCacheWithFirstAnswer();
+    // recorded on the job and retried in the background as well. The previous
+    // build's key when it recorded one, so the rest of the CDN cache stays.
+    const purgeKey = previousBuildKeyToPurge(previous.buildKey);
+    const sent = this.edgeCacheClearer ? purgeForNewBuild(this.edgeCacheClearer, purgeKey) : undefined;
+    if (sent) {
+      // warn, as "New build detected" is: once per deploy, and visible without CACHE_DEBUG
+      this.log.warn(
+        purgeKey
+          ? `Purging the previous build's responses at the CDN by their key ${purgeKey}`
+          : `Purging the whole CDN cache: ${
+              resolveDeployPurge() === 'full' ? 'CACHE_DEPLOY_PURGE=full' : 'the previous build recorded no build key'
+            }`
+      );
+    }
     const purge = sent
       ? ((await settledWithin(sent.firstAnswer, PURGE_WAIT_MS)) ?? PURGE_NOT_CONFIRMED)
       : { success: true };
@@ -634,6 +650,7 @@ export class GcsCacheHandler extends BaseCacheHandler {
       await createCleanupJob(this.tagsBucket, this.cleanupJobKey, getProcessGeneration(), {
         deleteEntries,
         purgePending: !purge.success,
+        purgeKey,
         replacedBuildAt: previous.timestamp,
       });
     } catch (error) {
