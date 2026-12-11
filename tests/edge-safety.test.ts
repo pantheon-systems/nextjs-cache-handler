@@ -17,10 +17,9 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.join(here, '..', 'src');
 
-// The edge entry is resolved by Next's edge bundler via the `edge-light`/`worker`
-// export conditions. It MUST NOT pull in `fs`, `net`, or `@google-cloud/storage`,
-// or edge routes/middleware fail to build ("edge runtime does not support Node.js
-// 'fs'" / "Can't resolve 'net'"). These tests lock that contract in.
+// Next's edge bundler resolves the edge entry via the `edge-light`/`worker`
+// export conditions. The edge entry must not import `fs`, `net` or
+// `@google-cloud/storage`, or edge routes and middleware fail to build.
 
 describe('edge entry — static safety', () => {
   const edgeEntries = [path.join(srcDir, 'index.edge.ts'), path.join(srcDir, 'handlers', 'use-cache', 'index.edge.ts')];
@@ -39,8 +38,8 @@ describe('edge entry — static safety', () => {
     });
 
     it(`${rel} never imports Node-only modules`, () => {
-      // Strip comments so the guard only inspects real code (the explanatory
-      // comments in these files legitimately name fs/net/@google-cloud/storage).
+      // Strip comments so the check only inspects code. Comments in these files
+      // name fs, net and @google-cloud/storage.
       const code = fs
         .readFileSync(file, 'utf-8')
         .replace(/\/\*[\s\S]*?\*\//g, '')

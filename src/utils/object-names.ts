@@ -12,8 +12,8 @@ const HASH_LENGTH = 16;
  * A key of only `[a-zA-Z0-9-]` (fetch and image keys) up to MAX_NAME_LENGTH is
  * its own name. Any other key is sanitized, cut to fit, and suffixed with `_`
  * and a hash of the full key, so keys that sanitize or cut alike (`/docs/a/b`,
- * `/docs/a_b`) get different names; a hashed name always contains `_`, so it
- * never equals an unhashed one.
+ * `/docs/a_b`) get different names. A hashed name always contains `_`, so no
+ * hashed name equals an unhashed one.
  */
 export function toObjectName(cacheKey: string): string {
   if (!UNSAFE.test(cacheKey) && cacheKey.length <= MAX_NAME_LENGTH) {

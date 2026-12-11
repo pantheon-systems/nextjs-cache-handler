@@ -1,8 +1,9 @@
 /**
- * A deploy against a GCS emulator (fake-gcs-server in CI; runs only with CACHE_GCS_API_ENDPOINT set), in
- * real `next start` processes: the build check, the background clean-up in one process at a time, the CDN
- * purge and the tags map prune. The emulator ignores delete preconditions, so the unit tests cover an entry
- * rewritten during the delete.
+ * A deploy against a GCS emulator (fake-gcs-server in CI; runs only with
+ * CACHE_GCS_API_ENDPOINT set), in real `next start` processes: the build check,
+ * the background clean-up in one process at a time, the CDN purge and the tags
+ * map prune. The emulator ignores delete preconditions, so the unit tests cover
+ * an entry rewritten during the delete.
  */
 
 import { spawn, type ChildProcess } from 'child_process'
@@ -19,7 +20,8 @@ const OLD_ENTRIES = 10_000
 const PORTS = [3201, 3202, 3203]
 const JOB = 'route-cache-cleanup.json'
 
-// toObjectName (src/utils/object-names.ts) for keys starting with `/`, which are always hashed.
+// toObjectName (src/utils/object-names.ts) for keys starting with `/`, which
+// are always hashed.
 const routeObject = (key: string) =>
   `route-cache/${key.replace(/[^a-zA-Z0-9-]/g, '_').slice(0, 183)}_${createHash('sha256')
     .update(key)
@@ -53,7 +55,8 @@ interface StoredObject {
 
 describeWithEmulator('GCS deploy across processes', () => {
   const bucketName = `deploy-${Date.now()}`
-  // The emulator's JSON API through fetch: the storage library's streams fail under Jest.
+  // The emulator's JSON API through fetch, because the storage library's
+  // streams fail under Jest.
   const objectUrl = (name: string) => `${endpoint}/storage/v1/b/${bucketName}/o/${encodeURIComponent(name)}`
 
   const purges: string[] = []
@@ -64,7 +67,8 @@ describeWithEmulator('GCS deploy across processes', () => {
   let firstResponseMs = 0
   let jobPendingDuringWrite = false
 
-  /** Write an object, stamped as the handler stamps route entries; resolves to the HTTP status. */
+  /** Write an object, stamped as the handler stamps route entries. Resolves to
+   * the HTTP status. */
   async function save(name: string, value: unknown, stampedWith?: string, ifGenerationMatch?: string) {
     const boundary = 'integration-boundary'
     const metadata = { name, contentType: 'application/json', ...(stampedWith ? { metadata: { generation: stampedWith } } : {}) }
@@ -106,7 +110,8 @@ describeWithEmulator('GCS deploy across processes', () => {
   const logged = (pattern: RegExp) =>
     servers.flatMap((server) => server.lines.filter((line) => pattern.test(line.text)))
 
-  /** Add `key` under `tag` in tags.json, as another instance's conditional flush would. */
+  /** Add `key` under `tag` in tags.json, as another instance's conditional
+   * flush would. */
   async function addTagKey(tag: string, key: string) {
     const tagsKey = 'cache/tags/tags.json'
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -126,7 +131,8 @@ describeWithEmulator('GCS deploy across processes', () => {
       OUTBOUND_PROXY_ENDPOINT: `127.0.0.1:${(purgeStub.address() as { port: number }).port}`,
       // One delete at a time, so the clean-up outlasts the first requests.
       CACHE_INVALIDATION_DELETE_CONCURRENCY: '1',
-      // The tags map prune runs in paths mode; keys mode, the default, writes no tags map.
+      // The tags map prune runs in paths mode; keys mode, the default, writes
+      // no tags map.
       CACHE_PURGE_MODE: 'paths',
     }
     delete env.PANTHEON_ENVIRONMENT
@@ -175,7 +181,8 @@ describeWithEmulator('GCS deploy across processes', () => {
       await Promise.all(names.slice(i, i + 50).map((name) => save(name, { value: null }, OLD_BUILD)))
     }
     await save(routeObject('/old-page'), { value: null }, OLD_BUILD)
-    await save('route-cache/unstamped.json', { value: null }) // written before 0.13.4
+    // Written before 0.13.4.
+    await save('route-cache/unstamped.json', { value: null })
     // A page an instance of the new build cached before this one started.
     await save(routeObject('/current-page'), { value: null }, generation)
     await save('cache/tags/tags.json', { posts: ['/old-page', '/current-page'], data: ['a1b2c3'] })
@@ -186,8 +193,9 @@ describeWithEmulator('GCS deploy across processes', () => {
       async () => (servers.every((server) => server.lines.some((line) => /Ready in/.test(line.text))) ? true : undefined),
       120_000
     )
-    // Every process's first request at once, so they race for the clean-up. A process that reads
-    // build-meta.json after another recorded the new build finds it current, and still joins the race.
+    // Every process's first request at once, so they race for the clean-up. A
+    // process that reads build-meta.json after another recorded the new build
+    // finds the new build current, and still joins the race.
     const started = Date.now()
     const responses = await Promise.all(PORTS.map((port) => fetch(`http://127.0.0.1:${port}/`)))
     firstResponseAt = Date.now()
@@ -214,7 +222,8 @@ describeWithEmulator('GCS deploy across processes', () => {
     const [finished] = logged(/Route cache clean-up for build .* finished/)
     expect(finished).toBeDefined()
     expect(firstResponseAt).toBeLessThan(finished.at)
-    // Three cold renders at once on a 2-core runner, with the purge and the emulator writes.
+    // Three cold renders at once on a 2-core runner, with the purge and the
+    // emulator writes.
     expect(firstResponseMs).toBeLessThan(15_000)
   })
 
@@ -226,7 +235,8 @@ describeWithEmulator('GCS deploy across processes', () => {
   it('deletes every entry of earlier builds, and keeps the new build’s', async () => {
     expect(jobPendingDuringWrite).toBe(true)
     const stamps = new Map((await list('route-cache/')).map((object) => [object.name, object.metadata?.generation]))
-    // Next may also have cached pages of its own by now; all of them are the new build's.
+    // Next may also have cached pages of its own by now; all of them are the
+    // new build's.
     expect([...stamps.values()].every((stamp) => stamp === generation)).toBe(true)
     expect(stamps.has(routeObject('/current-page'))).toBe(true)
     expect(stamps.has(routeObject('/during'))).toBe(true)
@@ -239,8 +249,8 @@ describeWithEmulator('GCS deploy across processes', () => {
   })
 
   it('runs the clean-up in one process at a time, and logs its totals', async () => {
-    // One process starts it. Another resumes it only after taking over an expired lock, which a runner
-    // that stalls past the lock's 60 s can cause.
+    // One process starts it. Another resumes it only after taking over an
+    // expired lock, which a runner that stalls past the lock's 60s can cause.
     expect(logged(/Route cache clean-up for build .* started/)).toHaveLength(1)
     expect(logged(/Route cache clean-up for build .* resumed/)).toHaveLength(logged(/expired; took it over/).length)
     const finished = logged(/Route cache clean-up for build .* finished/)

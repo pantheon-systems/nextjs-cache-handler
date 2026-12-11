@@ -18,7 +18,8 @@ on:
 permissions:
   contents: read
 
-# An explicit shell runs with pipefail, so `... | tee` steps fail when the command does.
+# An explicit shell runs with pipefail, so `... | tee` steps fail when the
+# command fails.
 defaults:
   run:
     shell: bash
@@ -96,7 +97,8 @@ jobs:
         working-directory: ${{ inputs.app }}
         run: npm run test:integration
 
-      # Its own step: it builds the same app, and two builds in one directory clash.
+      # Its own step: it builds the same app, and two builds in one directory
+      # clash.
       - name: Run Surrogate-Key integration tests
         working-directory: ${{ inputs.app }}
         env:
@@ -121,7 +123,8 @@ jobs:
           CACHE_GCS_API_ENDPOINT: http://localhost:4443
         run: npm run test:integration -- gcs-deploy
 
-      # What reaches the purge endpoint in each CACHE_PURGE_MODE: example/integration/purge-mode.test.ts.
+      # What reaches the purge endpoint in each CACHE_PURGE_MODE:
+      # example/integration/purge-mode.test.ts.
       # Its own step: it builds the same app again.
       - name: Run purge mode integration tests
         working-directory: ${{ inputs.app }}

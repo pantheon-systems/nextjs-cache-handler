@@ -188,7 +188,10 @@ describe('GcsCacheHandler build invalidation', () => {
       `[GcsCacheHandler] Route cache clean-up for build build-B finished: deleted ${deleted} objects of earlier ` +
       `builds (${listed} listed, ${kept} of this build kept, 0 rewritten during the delete kept), ${failed} failed, ` +
       `in Nms over ${runs} run${runs === 1 ? '' : 's'}`;
-    /** Serve one request on a fresh handler, then wait for the clean-up it started. */
+    /**
+     * Serve one request on a fresh handler, then wait for the clean-up the
+     * request started.
+     */
     const serve = async () => {
       await new GcsCacheHandler({} as any).get('k');
       await waitForRouteCacheCleanupsForTests();
@@ -203,7 +206,7 @@ describe('GcsCacheHandler build invalidation', () => {
       setPurgeBackoffBaseForTests(1000);
     });
 
-    /** The purge service refuses the full purge every time the queue sends it. */
+    /** The purge service refuses every full purge the queue sends. */
     const refuseFullPurge = () => {
       for (let attempt = 0; attempt < FULL_PURGE_ATTEMPTS; attempt++) {
         vi.mocked(fetch).mockImplementationOnce(
@@ -226,7 +229,10 @@ describe('GcsCacheHandler build invalidation', () => {
       delete process.env.CACHE_BUILD_INVALIDATION;
     });
 
-    /** Build meta saves, each with how many route objects were left when it was written. */
+    /**
+     * Build meta saves, each with how many route objects were left when the
+     * save was written.
+     */
     function recordMetaWrites(objects: { live: Set<string> }) {
       const writes: number[] = [];
       const original = mockBucket.file.getMockImplementation()!;
@@ -484,8 +490,9 @@ describe('GcsCacheHandler build invalidation', () => {
     });
 
     it('deletes again when the build is deployed again after a rollback left its finished job', async () => {
-      // build-B ran here before, then a rollback to build-A on a version that ignores the job (it was
-      // recorded at 2), which left build-B's job with the delete and prune marked done.
+      // build-B ran here before, then a rollback to build-A on a version that
+      // ignores the job (build-A's meta record has timestamp 2), which left
+      // build-B's job with the delete and prune marked done.
       store[metaKey] = JSON.stringify({ buildId: 'build-A', timestamp: 2 });
       store[jobKey] = JSON.stringify({
         keep: 'build-B',
@@ -718,7 +725,8 @@ describe('FileCacheHandler build invalidation', () => {
   });
 
   it('does not treat unreadable build metadata as a first run', async () => {
-    // A directory where the file should be: reading it fails with EISDIR, not ENOENT.
+    // A directory where the file should be: reading the file fails with
+    // EISDIR, not ENOENT.
     const { sentinel } = setUp((f) => fs.mkdirSync(f));
     mockGenerationId = 'build-A';
     const writeBuildMeta = vi.spyOn(FileCacheHandler.prototype as any, 'writeBuildMeta');

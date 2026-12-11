@@ -3,7 +3,6 @@ import type { UseCacheEntry, UseCacheHandler, UseCacheHandlerConfig } from '../.
 
 describe('UseCacheEntry type', () => {
   it('should have correct structure with ReadableStream value', () => {
-    // Create a mock ReadableStream
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new Uint8Array([1, 2, 3]));

@@ -1,4 +1,5 @@
-// Surrogate-Key integration tests (integration/surrogate-keys.test.ts): an ISR page.
+// An ISR page for the Surrogate-Key integration tests
+// (integration/surrogate-keys.test.ts).
 export const revalidate = 60;
 
 export default function SkeyIsrPage() {

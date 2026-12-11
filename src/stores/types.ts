@@ -22,8 +22,8 @@ export function isRevalidation(value: unknown): value is SharedRevalidation {
 
 /**
  * Tag revalidations shared by every instance. An entry may be malformed (see
- * isRevalidation): readers skip one, and record() and prune() replace or
- * remove it.
+ * isRevalidation): readers skip a malformed entry, and record() and prune()
+ * replace or remove that entry.
  */
 export interface RevalidationStore {
   /**
@@ -90,11 +90,11 @@ export interface UseCacheTagStore {
   /** The stored timestamps, or null when none are stored. Throws when they can't be read. */
   load(): Promise<TagTimestamps | null>;
   /**
-   * Merge both ways, keeping the later timestamp per tag: what the store holds
-   * is merged into `timestamps`, then `timestamps` is stored, without losing
-   * another instance's concurrent update(). Nothing is written when the store
-   * already holds the result. Throws when it could not be stored; what the
-   * store held stays merged into `timestamps`.
+   * Merge in both directions, keeping the later timestamp per tag: what the
+   * store holds is merged into `timestamps`, then `timestamps` is stored,
+   * without losing another instance's concurrent update(). Nothing is written
+   * when the store already holds the result. Throws when it could not be
+   * stored; what the store held stays merged into `timestamps`.
    */
   update(timestamps: Map<string, number>): Promise<void>;
 }

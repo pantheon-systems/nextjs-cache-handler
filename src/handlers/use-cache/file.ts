@@ -10,35 +10,24 @@ import { toObjectName } from '../../utils/object-names.js';
 import { getCacheGenerationId, isBuildPhase } from '../../utils/build-detection.js';
 const log = createLogger('UseCacheFileHandler');
 
-/**
- * Configuration for UseCacheFileHandler.
- */
+/** Configuration for UseCacheFileHandler. */
 export interface UseCacheFileHandlerConfig {
-  /**
-   * Directory to store cache files.
-   * Defaults to .next/cache/use-cache
-   */
+  /** Directory for cache files. Default: .next/cache/use-cache */
   cacheDir?: string;
 }
 
 /**
- * File-based cache handler for Next.js 16 'use cache' directive.
- * Implements the cacheHandlers (plural) interface.
- *
- * Suitable for:
- * - Local development
- * - Single-instance deployments
- * - Testing
+ * File-based handler for the Next.js 16 'use cache' directive (cacheHandlers).
+ * For local development, single-instance deployments and tests.
  */
 export class UseCacheFileHandler implements UseCacheHandler {
   private readonly cacheDir: string;
   private readonly tagsFile: string;
-  // Resolved once per instance, not per call: getCacheGenerationId()'s last-resort
-  // fallback (no .next/BUILD_ID or build-manifest.json present) is
-  // `fallback-${Date.now()}`, which is NOT stable across separate calls --
-  // comparing a fresh get()-time value against a fresh set()-time value would
-  // spuriously mismatch even within the same build.
-  // Holds the generation ID; the `buildId`/`__buildId` field names are kept.
+  // Resolved once per instance: getCacheGenerationId()'s last-resort fallback
+  // (no .next/BUILD_ID or build-manifest.json) is `fallback-${Date.now()}`,
+  // which differs between calls, so a get()-time and a set()-time value would
+  // mismatch within one build. Holds the generation ID; the `buildId` and
+  // `__buildId` field names are kept.
   private readonly buildId: string = getCacheGenerationId();
   private tagTimestamps: Map<string, number> = new Map();
 
@@ -88,20 +77,16 @@ export class UseCacheFileHandler implements UseCacheHandler {
     return safeJoin(this.cacheDir, `${toObjectName(cacheKey)}.json`);
   }
 
-  /**
-   * Check if an entry is expired based on revalidate time.
-   */
+  /** Whether an entry is past its revalidate time or has an invalidated tag. */
   private isExpired(entry: UseCacheEntry): boolean {
     const now = Date.now();
     const age = now - entry.timestamp;
     const revalidateMs = entry.revalidate * 1000;
 
-    // Entry is expired if it's older than revalidate time
     if (age > revalidateMs) {
       return true;
     }
 
-    // Also check if any of the entry's tags have been invalidated
     for (const tag of entry.tags) {
       const tagTimestamp = this.tagTimestamps.get(tag);
       if (tagTimestamp && tagTimestamp > entry.timestamp) {
@@ -112,13 +97,10 @@ export class UseCacheFileHandler implements UseCacheHandler {
     return false;
   }
 
-  /**
-   * Retrieve a cache entry.
-   */
   async get(cacheKey: string, softTags: string[]): Promise<UseCacheEntry | undefined> {
     log.debug(`GET: ${cacheKey}`);
 
-    // A build uses Next's per-process store -- see the GCS handler.
+    // A build uses Next's per-process store. See the GCS handler.
     if (isBuildPhase()) {
       return getBuildStore().get(cacheKey, softTags);
     }
@@ -135,7 +117,7 @@ export class UseCacheFileHandler implements UseCacheHandler {
       const stored = JSON.parse(data);
 
       // An entry written by a different build must never be served as current
-      // -- see the matching comment in the GCS handler's get().
+      // See the matching comment in the GCS handler's get().
       if (stored.__buildId && stored.__buildId !== this.buildId) {
         log.debug(`MISS: ${cacheKey} (stale build: ${stored.__buildId} != ${this.buildId})`);
         try {
@@ -148,10 +130,8 @@ export class UseCacheFileHandler implements UseCacheHandler {
 
       const entry = deserializeUseCacheEntry(stored);
 
-      // Check expiration
       if (this.isExpired(entry)) {
         log.debug(`MISS: ${cacheKey} (expired)`);
-        // Optionally delete expired entry
         try {
           fs.unlinkSync(filePath);
         } catch {
@@ -170,20 +150,16 @@ export class UseCacheFileHandler implements UseCacheHandler {
     }
   }
 
-  /**
-   * Store a cache entry.
-   * CRITICAL: Must await pendingEntry before storing.
-   */
+  /** Stores a cache entry once its pending entry resolves. */
   async set(cacheKey: string, pendingEntry: Promise<UseCacheEntry>): Promise<void> {
     log.debug(`SET: ${cacheKey}`);
 
-    // Build-time results must not reach runtime reads -- see the GCS handler.
+    // Build-time results must not reach runtime reads. See the GCS handler.
     if (isBuildPhase()) {
       return getBuildStore().set(cacheKey, pendingEntry);
     }
 
     try {
-      // CRITICAL: Await the pending entry
       const entry = await pendingEntry;
       recordResponseTags(entry.tags);
 
@@ -194,8 +170,8 @@ export class UseCacheFileHandler implements UseCacheHandler {
       }
 
       const serialized = await serializeUseCacheEntry(entry);
-      // __buildId is our own addition (not part of SerializedUseCacheEntry) --
-      // see the matching check in get().
+      // __buildId is our own addition (not part of SerializedUseCacheEntry).
+      // See the matching check in get().
       const withBuildId = { ...serialized, __buildId: this.buildId };
       const filePath = this.getCacheFilePath(cacheKey);
 
@@ -207,10 +183,7 @@ export class UseCacheFileHandler implements UseCacheHandler {
     }
   }
 
-  /**
-   * Synchronize tag state from external source.
-   * For file-based handler, this reloads from disk.
-   */
+  /** Reloads tag timestamps from disk. */
   async refreshTags(): Promise<void> {
     log.debug('REFRESH TAGS');
     this.loadTagTimestamps();
@@ -241,13 +214,10 @@ export class UseCacheFileHandler implements UseCacheHandler {
   }
 
   /**
-   * Invalidate cache entries with matching tags.
-   *
-   * Updates tag timestamps so that subsequent get() calls for entries
-   * with these tags will return undefined (expired). CDN path-based
-   * purging is handled by the legacy cacheHandler which maintains the
-   * tag-to-path mapping — the use-cache handler only caches function
-   * return values (opaque keys), not URL-addressable pages.
+   * Invalidates entries with matching tags by updating tag timestamps, so later
+   * get() calls return undefined. CDN purging is done by the legacy
+   * cacheHandler, which maps tags to paths; this handler caches only function
+   * return values, not URL-addressable pages.
    */
   async updateTags(tags: string[], durations: number[]): Promise<void> {
     log.debug(`UPDATE TAGS: [${tags.join(', ')}]`);
@@ -266,10 +236,7 @@ export class UseCacheFileHandler implements UseCacheHandler {
     log.debug(`Updated ${tags.length} tag timestamps`);
   }
 
-  /**
-   * Get cache statistics for the use-cache entries.
-   * Returns information about all valid (non-expired) cache entries.
-   */
+  /** Gets statistics for the valid (non-expired) use-cache entries. */
   async getStats(): Promise<UseCacheStats> {
     log.debug('GET STATS');
 

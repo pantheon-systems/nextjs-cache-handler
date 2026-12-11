@@ -1,7 +1,6 @@
 /**
- * In-memory stand-in for a GCS bucket with per-object generations and
- * `ifGenerationMatch` preconditions, the semantics the tag map and the shared
- * revalidations rely on.
+ * In-memory GCS bucket with per-object generations and `ifGenerationMatch`
+ * preconditions, which the tag map and shared revalidations rely on.
  */
 export class FakeBucket {
   readonly name = 'test-bucket';

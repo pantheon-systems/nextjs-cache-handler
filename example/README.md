@@ -1,14 +1,14 @@
-# Example: Next.js with Custom Cache Handler
+# Example: Next.js with custom cache handler
 
 This is a Next.js application demonstrating how to use `@pantheon-systems/nextjs-cache-handler` for custom caching.
 
-## What This Example Shows
+## What this example shows
 
 - Configuring a custom cache handler via `cache-handler.mjs`
 - Wiring the handler into `next.config.mjs`
 - Auto-detecting GCS vs file-based caching based on environment
 
-## Running the Example
+## Running the example
 
 ```bash
 npm install

@@ -5,7 +5,10 @@ export interface PagedObjectsOptions {
   failDelete?: (i: number) => boolean;
   /** Deletes of the object at this index fail with 404 (already gone). */
   notFoundDelete?: (i: number) => boolean;
-  /** Status a delete of the object at this index fails with on this attempt (1-based), or undefined to succeed. */
+  /**
+   * Status a delete of the object at this index fails with on this attempt
+   * (1-based), or undefined to succeed.
+   */
   deleteStatus?: (i: number, attempt: number) => number | undefined;
   /** `metadata.updated` of the object at this index, in ms. */
   updatedAt?: (i: number) => number;
@@ -35,7 +38,7 @@ export function pagedObjectsNamed(names: string[], opts: PagedObjectsOptions = {
   /** GCS object generation per name. */
   const generations = new Map(sorted.map((name, i) => [name, i + 1]));
   let nextGeneration = sorted.length + 1;
-  /** Custom metadata set by rewrite(), over opts.customMetadata. */
+  /** Custom metadata set by rewrite(), which overrides opts.customMetadata. */
   const customByName = new Map<string, Record<string, string> | undefined>();
   let inFlight = 0;
   let maxInFlight = 0;
@@ -110,7 +113,7 @@ export function pagedObjectsNamed(names: string[], opts: PagedObjectsOptions = {
     }
   );
 
-  /** Rewrite (or create) an object, as another instance's write would: it gets a new generation. */
+  /** Rewrites or creates an object as another instance would. */
   const rewrite = (name: string, customMetadata?: Record<string, string>) => {
     customByName.set(name, customMetadata);
     if (!index.has(name)) {

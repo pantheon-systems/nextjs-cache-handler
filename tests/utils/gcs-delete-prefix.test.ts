@@ -203,7 +203,9 @@ describe('deletePrefix', () => {
     const rewritten = `${PREFIX}0000003.json`;
     const getFiles = vi.fn(async (query: any) => {
       const response = await objects.getFiles(query);
-      objects.rewrite(rewritten); // another instance writes it between the listing and the delete
+      // Another instance rewrites the object between the listing and
+      // the delete.
+      objects.rewrite(rewritten);
       return response;
     });
     const r = await deletePrefix({ getFiles } as any, PREFIX, { ifUnchanged: true });

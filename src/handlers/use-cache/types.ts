@@ -158,7 +158,7 @@ export interface UseCacheHandler {
 
   /**
    * Next.js 15's name for {@link updateTags}, with the tags spread as
-   * arguments. Next.js 16 does not call it.
+   * arguments. Next.js 16 does not call `expireTags`.
    */
   expireTags?(...tags: string[]): Promise<void>;
 }

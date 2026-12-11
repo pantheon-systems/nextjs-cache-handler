@@ -1,4 +1,5 @@
-// Surrogate-Key integration tests: on-demand ISR, rendered on its first request.
+// Surrogate-Key integration tests. This page uses on-demand ISR and renders
+// on its first request.
 export const revalidate = 60;
 
 export function generateStaticParams() {

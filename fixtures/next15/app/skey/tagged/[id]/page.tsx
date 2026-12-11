@@ -1,4 +1,5 @@
-// Surrogate-Key integration tests: an on-demand ISR page with a tag the app sets, as revalidateTag() purges it.
+// Surrogate-Key integration tests. This on-demand ISR page has a tag the app
+// sets, so revalidateTag() purges the page.
 import { unstable_cache } from 'next/cache';
 
 export const revalidate = 60;

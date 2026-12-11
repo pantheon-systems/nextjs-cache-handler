@@ -19,9 +19,15 @@ import {
   type UseCacheTagStore,
 } from './types.js';
 
-/** Conditional rewrites of the revalidations object retried after another instance wrote it first. */
+/**
+ * Conditional rewrites of the revalidations object, retried after another
+ * instance wrote the revalidations object first.
+ */
 const REVALIDATION_PRECONDITION_RETRIES = 5;
-/** Conditional rewrites of the `use cache` tag timestamps retried after another instance wrote them first. */
+/**
+ * Conditional rewrites of the `use cache` tag timestamps, retried after
+ * another instance wrote the tag timestamps first.
+ */
 const TAG_TIMESTAMP_PRECONDITION_RETRIES = 3;
 
 /**
@@ -86,7 +92,7 @@ export class GcsRevalidationStore implements RevalidationStore {
       const kept: SharedRevalidationMap = {};
       let removed = 0;
       for (const [tag, entry] of Object.entries(stored ?? {})) {
-        // A tag revalidated again since it was selected is kept.
+        // A tag revalidated again since the tag was selected is kept.
         if (tags.includes(tag) && (!isRevalidation(entry) || entry.at < cutoff)) {
           removed++;
         } else {
@@ -109,7 +115,10 @@ export class GcsRevalidationStore implements RevalidationStore {
   }
 }
 
-/** Build metadata in one JSON object, written unconditionally: the last build to start wins. */
+/**
+ * Build metadata in one JSON object, written unconditionally: the build that
+ * starts last overwrites the metadata that earlier builds wrote.
+ */
 export class GcsBuildMetaStore implements BuildMetaStore {
   constructor(
     private readonly bucket: BucketRef,

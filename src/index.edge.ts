@@ -3,21 +3,18 @@
 // ============================================================================
 //
 // The Node cache handlers import `fs` and `@google-cloud/storage`, which the
-// Next.js edge runtime cannot bundle (`edge runtime does not support Node.js
-// 'fs'` / `Can't resolve 'net'`). When a cache handler is configured globally
-// (as the Pantheon build adapter does, zero-touch), Next bundles it into edge
-// routes and edge middleware too — so the *entry point* must be importable in
-// the edge runtime even though the real handlers can only run under Node.
+// Next.js edge runtime cannot bundle. A globally configured cache handler (as
+// the Pantheon build adapter sets up) is bundled into edge routes and
+// middleware too, so the entry point must load in the edge runtime even though
+// the real handlers only run under Node.
 //
-// This module is resolved by Next's edge bundler via the `edge-light` / `worker`
-// export conditions (see package.json `exports`). The Node server continues to
-// resolve `./index.ts` (the real handlers). Edge routes/middleware never persist
-// to the shared cache, so the handlers here are safe no-ops that satisfy the
-// Next.js cache interfaces without touching any Node built-in.
+// Next's edge bundler resolves this module through the `edge-light` / `worker`
+// export conditions (see package.json `exports`); the Node server resolves
+// `./index.ts`. Edge code never persists to the shared cache, so the handlers
+// here are no-ops that satisfy the Next.js cache interfaces.
 //
 // Keep this file free of imports that transitively pull in `fs`,
-// `@google-cloud/storage`, or other Node-only modules — that is the entire
-// point of the file.
+// `@google-cloud/storage`, or other Node-only modules.
 
 import type {
   CacheHandlerConfig,
@@ -35,7 +32,7 @@ import type { CacheClearResult } from './edge/edge-cache-clear.js';
 
 /**
  * Edge-runtime no-op stand-in for the legacy `cacheHandler` (singular).
- * Every read is a miss and every write is dropped — persistence is a Node-only
+ * Every read is a miss and every write is dropped. Persistence is a Node-only
  * concern handled by the real handlers on the server.
  */
 class EdgeNoopCacheHandler {
@@ -74,7 +71,7 @@ class EdgeNoopUseCacheHandler {
 // ============================================================================
 
 /**
- * Edge-safe {@link createCacheHandler}. Returns a no-op handler class — the real
+ * Edge-safe {@link createCacheHandler}. Returns a no-op handler class. The real
  * GCS/file handlers are Node-only and resolved for the Node server build.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -119,8 +116,8 @@ export async function clearSharedCache(): Promise<number> {
 // ============================================================================
 // Edge cache clearing (edge-safe stubs)
 // ============================================================================
-// The real implementations POST to the Pantheon outbound proxy and are only
-// meaningful from the Node server; at the edge they are inert.
+// The real implementations only work from the Node server; at the edge they
+// are inert.
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export async function clearEdgeCachePaths(_paths: string[]): Promise<CacheClearResult | null> {
@@ -137,7 +134,7 @@ export async function flushSharedTagsMapping(_options?: { timeoutMs?: number }):
 }
 
 // ============================================================================
-// Type re-exports (erased at runtime — safe to forward verbatim)
+// Type re-exports (erased at runtime, so safe to forward verbatim)
 // ============================================================================
 
 export type {
