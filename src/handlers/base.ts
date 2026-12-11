@@ -11,6 +11,7 @@ import type {
 } from '../types.js';
 import { serializeForStorage, deserializeFromStorage } from '../utils/serialization.js';
 import { getCacheGenerationId, isBuildPhase } from '../utils/build-detection.js';
+import { currentBuildKeyMeta, resetBuildSurrogateKeyForTests } from '../utils/build-key.js';
 import { createLogger, type Logger } from '../utils/logger.js';
 import { loadBuildPrerenderTags, loadBuildTime, NORMALIZED_MTIME_BEFORE } from '../utils/build-prerender-tags.js';
 import type { SharedRevalidationMap } from '../utils/shared-revalidations.js';
@@ -83,6 +84,7 @@ export function resetBuildInvalidationCheck(): void {
   buildInvalidationPromise = null;
   processGeneration = null;
   buildRecordedAt = null;
+  resetBuildSurrogateKeyForTests();
 }
 
 export type { BuildMeta } from '../stores/types.js';
@@ -238,7 +240,12 @@ export abstract class BaseCacheHandler {
     }
     const timestamp = Date.now();
     const builtAt = (await loadBuildTime(this.context?.serverDistDir, timestamp)) ?? undefined;
-    const currentMeta: BuildMeta = { buildId: currentBuildId, timestamp, builtAt };
+    const currentMeta: BuildMeta = {
+      buildId: currentBuildId,
+      timestamp,
+      builtAt,
+      ...currentBuildKeyMeta(currentBuildId),
+    };
 
     let buildMeta: BuildMeta | null;
     try {

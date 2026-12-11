@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { UseCacheEntry } from '../../src/handlers/use-cache/types.js';
 import { PURGE_WAIT_MS } from '../../src/edge/edge-cache-clear.js';
+import { buildSurrogateKey } from '../../src/utils/build-key.js';
 import { resetPurgeQueuesForTests } from '../../src/edge/purge-queue.js';
 
 // Reproduces the "redeploy the same Multidev environment" scenario behind the
@@ -300,7 +301,11 @@ describe('use-cache build scoping', () => {
         delete process.env.OUTBOUND_PROXY_ENDPOINT;
       });
 
-      it('clears the edge cache when a new build is detected', async () => {
+      const PURGE_ALL = 'http://proxy.example.com:8080/rest/v0alpha1/cache';
+      const purgeKeyUrl = (key: string) => `${PURGE_ALL}/keys/${key}`;
+
+      /** Records build-A, then starts build-B and returns the URLs build-B's handler sent DELETEs to. */
+      async function deleteUrlsForBuildB(beforeB: () => void = () => {}): Promise<string[]> {
         const handlerA = new UseCacheGcsHandler();
         // Wait for handlerA's own (first-run) checkBuildInvalidation to settle
         // before switching build ids, so handlerA's check cannot be mistaken
@@ -308,17 +313,49 @@ describe('use-cache build scoping', () => {
         await handlerA.get('sitemap', []);
         vi.mocked(fetch).mockClear();
 
+        beforeB();
         mockBuildId = 'build-B';
         const handlerB = new UseCacheGcsHandler();
         // get()/set() await initPromise (which runs checkBuildInvalidation)
         // before touching the store. By the time handlerB.get() resolves, the
         // handler has issued the purge request if it found a mismatch.
         await handlerB.get('sitemap', []);
+        return vi
+          .mocked(fetch)
+          .mock.calls.filter(([, init]) => init?.method === 'DELETE')
+          .map(([url]) => String(url));
+      }
 
-        expect(fetch).toHaveBeenCalledWith(
-          'http://proxy.example.com:8080/rest/v0alpha1/cache',
-          expect.objectContaining({ method: 'DELETE' })
-        );
+      afterEach(() => {
+        delete process.env.CACHE_DEPLOY_PURGE;
+        delete process.env.CACHE_SURROGATE_KEYS;
+      });
+
+      it("purges the previous build's key when a new build is detected", async () => {
+        expect(await deleteUrlsForBuildB()).toEqual([purgeKeyUrl(buildSurrogateKey('build-A')!)]);
+        const metaKey = Object.keys(store).find((k) => k.endsWith('_build-meta.json'))!;
+        expect(JSON.parse(store[metaKey]).buildKey).toBe(buildSurrogateKey('build-B'));
+      });
+
+      it('purges the whole edge cache when the previous build recorded no build key', async () => {
+        const urls = await deleteUrlsForBuildB(() => {
+          // As an earlier version recorded it.
+          const metaKey = Object.keys(store).find((k) => k.endsWith('_build-meta.json'))!;
+          const { buildKey: _buildKey, ...meta } = JSON.parse(store[metaKey]);
+          store[metaKey] = JSON.stringify(meta);
+        });
+        expect(urls).toEqual([PURGE_ALL]);
+      });
+
+      it('purges the whole edge cache with CACHE_DEPLOY_PURGE=full', async () => {
+        expect(await deleteUrlsForBuildB(() => (process.env.CACHE_DEPLOY_PURGE = 'full'))).toEqual([PURGE_ALL]);
+      });
+
+      it('records no build key with CACHE_SURROGATE_KEYS=off, so the next build purges the whole edge cache', async () => {
+        process.env.CACHE_SURROGATE_KEYS = 'off';
+        expect(await deleteUrlsForBuildB()).toEqual([PURGE_ALL]);
+        const metaKey = Object.keys(store).find((k) => k.endsWith('_build-meta.json'))!;
+        expect(JSON.parse(store[metaKey]).buildKey).toBeUndefined();
       });
 
       it('serves after PURGE_WAIT_MS when the purge service has not answered', async () => {
@@ -500,7 +537,7 @@ describe('use-cache build scoping', () => {
         await runtime.get(key('sitemap'), []);
         expect(JSON.parse(store[metaKey]).buildId).toBe('build-B');
         expect(fetch).toHaveBeenCalledWith(
-          'http://proxy.example.com:8080/rest/v0alpha1/cache',
+          `http://proxy.example.com:8080/rest/v0alpha1/cache/keys/${buildSurrogateKey('build-A')}`,
           expect.objectContaining({ method: 'DELETE' })
         );
       });

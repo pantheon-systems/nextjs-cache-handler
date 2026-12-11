@@ -6,6 +6,7 @@
  */
 
 import { spawn, type ChildProcess } from 'child_process'
+import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
 import * as fs from 'fs/promises'
 import * as path from 'path'
@@ -70,7 +71,17 @@ async function get(url: string): Promise<Response> {
   return response
 }
 
-const keysOf = (response: Response): string[] => response.headers.get('surrogate-key')?.split(' ') ?? []
+const BUILD_KEY_PREFIX = '_NCH_BUILD_'
+const allKeysOf = (response: Response): string[] => response.headers.get('surrogate-key')?.split(' ') ?? []
+/** The keys from tags, without the build key every cacheable response carries (tested on its own). */
+const keysOf = (response: Response): string[] => allKeysOf(response).filter((key) => !key.startsWith(BUILD_KEY_PREFIX))
+const buildKeysOf = (response: Response): string[] =>
+  allKeysOf(response).filter((key) => key.startsWith(BUILD_KEY_PREFIX))
+/** The build key the handler derives from the build ID (no deployment ID is set here). */
+function expectedBuildKey(): string {
+  const buildId = readFileSync(path.join(process.cwd(), '.next', 'BUILD_ID'), 'utf8').trim()
+  return BUILD_KEY_PREFIX + createHash('sha256').update(buildId).digest('hex').slice(0, 16)
+}
 
 describeWhenEnabled('Surrogate-Key capture in next start', () => {
   const preload = path.join(
@@ -225,17 +236,33 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       expect(keysOf(response)).toEqual(['_N_T_/skey-pages'])
     })
 
-    it('leaves static files and optimized images cacheable, without keys', async () => {
+    it('leaves static files and optimized images cacheable, an image with only the build key', async () => {
       const page = await fetch(`${server.base}/skey/isr`)
       const asset = /\/_next\/static\/[^"']+\.js/.exec(await page.text())?.[0]
       expect(asset).toBeDefined()
-      for (const url of [`${server.base}${asset}`, `${server.base}/_next/image?url=%2Fskey.png&w=64&q=75`]) {
+      const expected: Record<string, string | null> = {
+        [`${server.base}${asset}`]: null,
+        [`${server.base}/_next/image?url=%2Fskey.png&w=64&q=75`]: expectedBuildKey(),
+      }
+      for (const [url, surrogateKey] of Object.entries(expected)) {
         const response = await get(url)
         expect(response.status).toBe(200)
         expect(cacheControlOf(response)).toMatch(/max-age=\d+/)
         expect(cacheControlOf(response)).not.toMatch(/no-store/)
-        expect(response.headers.get('surrogate-key')).toBeNull()
+        expect(response.headers.get('surrogate-key')).toBe(surrogateKey)
       }
+    })
+
+    it("gives each response the CDN can store this build's key, once", async () => {
+      const page = await fetch(`${server.base}/skey-pages`)
+      const buildId = /"buildId":"([\w-]+)"/.exec(await page.text())?.[1]
+      expect(buildId).toBeDefined()
+      for (const path of ['/skey/isr', '/skey-pages', `/_next/data/${buildId}/skey-pages.json`, '/skey-ssr', '/api/skey-rw/3']) {
+        const response = await get(`${server.base}${path}`)
+        expect(cacheControlOf(response)).toMatch(/s-maxage=\d+/)
+        expect(buildKeysOf(response)).toEqual([expectedBuildKey()])
+      }
+      expect(buildKeysOf(await get(`${server.base}/skey/dynamic`))).toEqual([])
     })
 
     it('sends a page with a tag that cannot be a key as private, no-store', async () => {

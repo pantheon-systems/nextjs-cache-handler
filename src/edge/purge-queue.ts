@@ -25,8 +25,9 @@ export const MAX_BACKOFF_MS = 30_000;
  */
 export const GIVE_UP_AFTER_PAUSED_MS = 120_000;
 /**
- * Times a full purge is sent before refusals fail the full purge. A full purge
- * can replace hundreds of path purges.
+ * Times a full purge, or a new build's purge of the previous build's key, is
+ * sent before refusals fail it. A full purge can replace hundreds of path
+ * purges, and a build key purge stands in for a full purge.
  */
 export const FULL_PURGE_ATTEMPTS = 3;
 
@@ -74,7 +75,8 @@ export interface PurgeOutcome {
   cause?: unknown;
 }
 
-export type PurgeKind = 'path' | 'key' | 'full';
+/** `build`: a new build's purge of the previous build's key, sent first and again on refusal, like `full`. */
+export type PurgeKind = 'path' | 'key' | 'full' | 'build';
 
 type Send = () => Promise<PurgeOutcome>;
 
@@ -169,6 +171,19 @@ export class PurgeQueue {
    */
   enqueueFullPurge(send: Send): { firstAnswer: Promise<PurgeOutcome>; settled: Promise<PurgeOutcome> } {
     const job = this.jobFor('full', '', send);
+    return { firstAnswer: job.nextAnswer.promise, settled: job.settled };
+  }
+
+  /**
+   * A new build's purge of the previous build's key, with the same
+   * `firstAnswer` and `settled` as enqueueFullPurge(). Sent ahead of the purges
+   * waiting, and again on refusal, but it covers no path purge.
+   */
+  enqueueBuildKeyPurge(
+    key: string,
+    send: Send
+  ): { firstAnswer: Promise<PurgeOutcome>; settled: Promise<PurgeOutcome> } {
+    const job = this.jobFor('build', key, send);
     return { firstAnswer: job.nextAnswer.promise, settled: job.settled };
   }
 
@@ -282,8 +297,10 @@ export class PurgeQueue {
     }
 
     this.jobs.set(job.id, job);
-    if (job.kind === 'full') {
-      this.absorbWaitingPaths(job);
+    if (job.kind === 'full' || job.kind === 'build') {
+      if (job.kind === 'full') {
+        this.absorbWaitingPaths(job);
+      }
       // Ahead of the keys still waiting: a new build's purge must not wait behind them.
       this.waiting.unshift(job);
       return;
@@ -377,7 +394,7 @@ export class PurgeQueue {
     const stillQueued = this.jobs.get(job.id) === job;
     const sendAgain =
       stillQueued &&
-      job.kind === 'full' &&
+      (job.kind === 'full' || job.kind === 'build') &&
       isRefusal(outcome) &&
       job.attempts < FULL_PURGE_ATTEMPTS &&
       // Giving up on what is waiting and keeping this full purge going would
@@ -386,7 +403,7 @@ export class PurgeQueue {
     if (sendAgain) {
       job.nextAnswer.resolve(outcome);
       job.nextAnswer = deferred();
-      this.sendFullPurgeAgain(job);
+      this.sendFirstAgain(job);
     } else {
       job.resolve(outcome);
       if (stillQueued) {
@@ -399,20 +416,25 @@ export class PurgeQueue {
     this.startWaiting();
   }
 
-  /** Back to the front of the queue, to be sent after a pause. Path and key purges are not sent again. */
-  private sendFullPurgeAgain(job: Job): void {
+  /**
+   * A refused full or build key purge, back to the front of the queue, to be
+   * sent after a pause. Path and key purges are not sent again.
+   */
+  private sendFirstAgain(job: Job): void {
     job.running = false;
     // Its refusal may have arrived after the pause it belongs to had ended, so
     // the refusal started no pause.
     this.pausedUntil = Math.max(this.pausedUntil, Date.now() + backoffBaseMs);
-    // The next attempt starts after any full purge requested meanwhile, so the
-    // next attempt also counts as that full purge.
+    // The next attempt starts after the same purge requested meanwhile, so the
+    // next attempt also counts as that purge.
     if (job.followUp) {
       void job.nextAnswer.promise.then(job.followUp.nextAnswer.resolve);
       void job.settled.then(job.followUp.resolve);
       job.followUp = undefined;
     }
-    this.absorbWaitingPaths(job);
+    if (job.kind === 'full') {
+      this.absorbWaitingPaths(job);
+    }
     this.waiting.unshift(job);
   }
 

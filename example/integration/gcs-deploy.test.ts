@@ -259,7 +259,13 @@ describeWithEmulator('GCS deploy across processes', () => {
     expect(finished[0].text).toContain(' 0 failed')
   })
 
-  it('purges the whole CDN', () => {
+  it('purges the whole CDN, since the previous build recorded no build key', () => {
     expect(purges).toContain('DELETE /rest/v0alpha1/cache')
+    expect(purges.filter((purge) => purge.startsWith('DELETE /rest/v0alpha1/cache/keys/_NCH_BUILD_'))).toEqual([])
+  })
+
+  it('records the new build’s key, for the next deploy to purge', async () => {
+    const buildKey = '_NCH_BUILD_' + createHash('sha256').update(generation).digest('hex').slice(0, 16)
+    expect((await readJson('build-meta.json')).buildKey).toBe(buildKey)
   })
 })

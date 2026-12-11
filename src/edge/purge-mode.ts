@@ -70,6 +70,33 @@ export function resolvePurgeMode(
   return value as PurgeMode;
 }
 
+/**
+ * What a new build purges at the CDN, from CACHE_DEPLOY_PURGE.
+ *
+ * - `key` (default): the previous build's key (see build-key.ts), when the
+ *   previous build recorded one. Otherwise the whole site.
+ * - `full`: the whole site, as before build keys.
+ */
+export type DeployPurge = 'key' | 'full';
+
+const DEPLOY_PURGES: readonly DeployPurge[] = ['key', 'full'];
+
+/** The deploy purge in effect. Unset or unknown gives `key`. */
+export function resolveDeployPurge(raw: string | undefined = process.env.CACHE_DEPLOY_PURGE): DeployPurge {
+  const value = (raw ?? '').trim().toLowerCase();
+  if (value === '') {
+    return 'key';
+  }
+  if (!(DEPLOY_PURGES as readonly string[]).includes(value)) {
+    warnOnce(
+      `unknown-deploy:${value}`,
+      `CACHE_DEPLOY_PURGE=${JSON.stringify(raw)} is not one of ${DEPLOY_PURGES.join(', ')}; using key`
+    );
+    return 'key';
+  }
+  return value as DeployPurge;
+}
+
 /** @internal Test hook. */
 export function resetPurgeModeWarningsForTests(): void {
   warned.clear();
