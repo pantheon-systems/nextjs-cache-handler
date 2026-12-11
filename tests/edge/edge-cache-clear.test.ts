@@ -41,6 +41,34 @@ describe('EdgeCacheClear', () => {
     });
   });
 
+  describe('clearBuildKeyWithFirstAnswer', () => {
+    beforeEach(() => setPurgeBackoffBaseForTests(0));
+    afterEach(() => setPurgeBackoffBaseForTests(1000));
+
+    it('purges the key, and sends it again after a refusal', async () => {
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }))
+        .mockResolvedValue({ ok: true, status: 200 } as Response);
+
+      const { firstAnswer, settled } = new EdgeCacheClear().clearBuildKeyWithFirstAnswer('_NCH_BUILD_0123456789abcdef');
+
+      expect(await firstAnswer).toMatchObject({ success: false, statusCode: 502 });
+      expect(await settled).toMatchObject({ success: true, statusCode: 200 });
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([
+        `http://${mockEndpoint}/rest/v0alpha1/cache/keys/_NCH_BUILD_0123456789abcdef`,
+        `http://${mockEndpoint}/rest/v0alpha1/cache/keys/_NCH_BUILD_0123456789abcdef`,
+      ]);
+    });
+
+    it('sends nothing for a malformed key', async () => {
+      const { firstAnswer, settled } = new EdgeCacheClear().clearBuildKeyWithFirstAnswer('bad\nkey');
+
+      expect(await firstAnswer).toMatchObject({ success: false, error: 'malformed build key' });
+      expect(await settled).toMatchObject({ success: false });
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+
   describe('nukeCache', () => {
     // No pause before a refused full purge is resent, so tests skip real waits.
     beforeEach(() => setPurgeBackoffBaseForTests(0));

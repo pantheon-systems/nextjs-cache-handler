@@ -4,7 +4,9 @@
  * A cacheable response with no Next.js tags (a route handler or
  * getServerSideProps page with its own s-maxage) gets the path and layout tags
  * Next.js gives an App Router response, so revalidatePath() reaches it.
- * CACHE_STALE_NO_CDN=on also keeps stale responses out of the CDN.
+ * CACHE_STALE_NO_CDN=on also keeps stale responses out of the CDN. Every
+ * response the CDN may store, optimized images included, also carries the
+ * build's key (build-key.ts), which the next deploy purges.
  *
  * Node publishes `http.server.request.start` synchronously before calling the
  * request listener. The subscriber opens a per-request context there with
@@ -22,6 +24,7 @@ import diagnosticsChannel from 'node:diagnostics_channel';
 import { ServerResponse } from 'node:http';
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
 import { isSurrogateKeysSwitchOn, resolvePurgeMode } from '../edge/purge-mode.js';
+import { currentBuildSurrogateKey } from './build-key.js';
 import { createLogger } from './logger.js';
 import { loadSiteUrlConfig } from './site-urls.js';
 
@@ -497,7 +500,7 @@ export function surrogateKeysFor(
 /**
  * Whether Pantheon's Global CDN stores a response with this Cache-Control: a positive s-maxage and
  * none of `private`, `no-store`, `no-cache`. The CDN ignores max-age except on optimized images,
- * which never carry tags, so a response with max-age alone is cached only by browsers.
+ * which never carry tags (see isStoredImage), so a response with max-age alone is cached only by browsers.
  */
 export function isCdnCacheable(cacheControl: string | undefined): boolean {
   if (!cacheControl) {
@@ -509,6 +512,63 @@ export function isCdnCacheable(cacheControl: string | undefined): boolean {
   }
   const sMaxAge = /\bs-maxage=\s*"?(\d+)/.exec(value);
   return sMaxAge !== null && Number(sMaxAge[1]) > 0;
+}
+
+/**
+ * An optimized image the CDN stores: `public` with a positive max-age, as Next's image optimizer
+ * sends it. Such an image carries no tags, only the build key, so a deploy purges it.
+ */
+function isStoredImage(pathname: string, cacheControl: string | undefined): boolean {
+  if (!isImageOptimizerPath(pathname) || !cacheControl) {
+    return false;
+  }
+  const value = cacheControl.toLowerCase();
+  if (!/\bpublic\b/.test(value) || /\b(private|no-store|no-cache)\b/.test(value)) {
+    return false;
+  }
+  const maxAge = /(?:^|[\s,])max-age=\s*"?(\d+)/.exec(value);
+  return maxAge !== null && Number(maxAge[1]) > 0;
+}
+
+/** The build key for a response at `pathname`: none for `/_next/static/`, whose names change with their content. */
+function buildKeyFor(pathname: string): string | null {
+  return pathname.includes('/_next/static/') ? null : currentBuildSurrogateKey();
+}
+
+/**
+ * surrogateKeysFor with room left for `buildKey`, which counts toward CACHE_SURROGATE_KEYS_MAX and
+ * SURROGATE_KEY_MAX_BYTES like any other key.
+ */
+function keysBesideBuildKey(tags: Iterable<string>, buildKey: string | null): ReturnType<typeof surrogateKeysFor> {
+  if (!buildKey) {
+    return surrogateKeysFor(tags);
+  }
+  return surrogateKeysFor(
+    [...tags].filter((tag) => tag !== buildKey),
+    resolveSurrogateKeysMax() - 1,
+    SURROGATE_KEY_MAX_BYTES - buildKey.length - 1
+  );
+}
+
+/** Sets Surrogate-Key to `keys` and `buildKey`, if there are any. */
+function sendKeys(
+  response: ServerResponse,
+  args: unknown[],
+  pathname: string,
+  keys: string[],
+  buildKey: string | null
+): void {
+  const all = buildKey ? [...keys, buildKey] : keys;
+  if (all.length === 0) {
+    return;
+  }
+  // Also in writeHead's own headers, which Node applies after setHeader.
+  replaceHeader(response, args, HEADER, all.join(' '));
+  countKeys(all.length);
+  if (keys.length > 0 && resolvePurgeMode() !== 'paths') {
+    rememberSentKeys(keys);
+  }
+  log.debug(`${pathname}: ${HEADER} with ${all.length} keys`);
 }
 
 function headerValue(value: unknown): string | undefined {
@@ -668,7 +728,13 @@ function setSurrogateKey(
     return;
   }
   const pathname = pathnameOf(request);
-  if (!isCdnCacheable(cacheControlOf(response, args))) {
+  const cacheControl = cacheControlOf(response, args);
+  const buildKey = buildKeyFor(pathname);
+  if (isStoredImage(pathname, cacheControl)) {
+    sendKeys(response, args, pathname, [], buildKey);
+    return;
+  }
+  if (!isCdnCacheable(cacheControl)) {
     return;
   }
   // An error response is not remembered: requests for paths that do not exist would push real pages out.
@@ -695,10 +761,13 @@ function setSurrogateKey(
   if (untagged && appKeys.length === 0 && derived.length === 0) {
     if (isKeysOnlyPurge() && !hasNoTagsByDesign(pathname)) {
       overrideNoStore(response, args, pathname, 'no tags captured');
+      return;
     }
+    // Paths and both modes: a revalidation reaches it by path, and the next deploy by the build key.
+    sendKeys(response, args, pathname, [], buildKey);
     return;
   }
-  const merged = surrogateKeysFor([...appKeys, ...derived, ...(captured?.keys ?? [])]);
+  const merged = keysBesideBuildKey([...appKeys, ...derived, ...(captured?.keys ?? [])], buildKey);
   const keys = merged.keys;
   const truncated = merged.truncated || (captured?.truncated ?? false);
   const dropped = merged.dropped + (captured?.dropped ?? 0);
@@ -717,15 +786,7 @@ function setSurrogateKey(
     }
     warnForPath(pathname, `${HEADER} truncated to ${keys.length} keys (limit ${limits()})`);
   }
-  if (keys.length > 0) {
-    // Also in writeHead's own headers, which Node applies after setHeader.
-    replaceHeader(response, args, HEADER, keys.join(' '));
-    countKeys(keys.length);
-    if (resolvePurgeMode() !== 'paths') {
-      rememberSentKeys(keys);
-    }
-    log.debug(`${pathname}: ${HEADER} with ${keys.length} keys`);
-  }
+  sendKeys(response, args, pathname, keys, buildKey);
 }
 
 /** Keys mode: a cacheable response whose Surrogate-Key could not be set must not be stored. */
@@ -808,23 +869,34 @@ function keepStaleOutOfCdn(response: ServerResponse, args: unknown[]): void {
   log.debug(`${pathnameOf(response.req)}: stale response kept out of the CDN`);
 }
 
-/** Boot gap: a response whose request started before the subscriber existed. */
+/**
+ * Boot gap: a response whose request started before the subscriber existed. Its tags weren't
+ * captured, so in keys mode it is sent as no-store unless the app's own keys cover it. Any response
+ * the CDN may store gets the build key, with the app's keys.
+ */
 function onUncapturedWriteHead(response: ServerResponse, args: unknown[]): void {
-  if (
-    !isSurrogateKeyCaptureEnabled() ||
-    !isKeysOnlyPurge() ||
-    getState().captured.has(response) ||
-    response.headersSent ||
-    !isCdnCacheable(cacheControlOf(response, args))
-  ) {
+  if (!isSurrogateKeyCaptureEnabled() || getState().captured.has(response) || response.headersSent) {
     return;
   }
   const pathname = response.req ? pathnameOf(response.req) : '?';
-  const { keys, truncated, dropped } = surrogateKeysFor(appSurrogateKeys(response, args));
-  if (hasNoTagsByDesign(pathname) || (keys.length > 0 && !truncated && dropped === 0)) {
+  const cacheControl = cacheControlOf(response, args);
+  const buildKey = buildKeyFor(pathname);
+  if (isStoredImage(pathname, cacheControl)) {
+    sendKeys(response, args, pathname, [], buildKey);
     return;
   }
-  overrideNoStore(response, args, pathname, 'request started before capture loaded');
+  if (!isCdnCacheable(cacheControl)) {
+    return;
+  }
+  const appKeys = appSurrogateKeys(response, args);
+  const { keys, truncated, dropped } = keysBesideBuildKey(appKeys, buildKey);
+  const coveredByAppKeys = keys.length > 0 && !truncated && dropped === 0;
+  if (isKeysOnlyPurge() && !hasNoTagsByDesign(pathname) && !coveredByAppKeys) {
+    overrideNoStore(response, args, pathname, 'request started before capture loaded');
+    return;
+  }
+  // In paths and both modes, keys over the limits are left out rather than the header dropped.
+  sendKeys(response, args, pathname, keys, buildKey);
 }
 
 /**

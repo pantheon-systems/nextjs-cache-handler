@@ -284,8 +284,11 @@ flowchart TB
   dp --> keysPaths
   t2 -- "background" --> paths1
   t2 -- "both / keys mode, App Router entry: background, its _N_T_ path tag" --> keysPaths
-  t4 -- "awaited before serving; retried by the background clean-up (up to 5 runs, about 1, 2, 4, 8 and 16 min after the failure) if it fails" --> nuke["nukeCache()"]
-  t5 -- "awaited before serving" --> nuke
+  t4 -- "awaited before serving; retried by the background clean-up (up to 5 runs, about 1, 2, 4, 8 and 16 min after the failure) if it fails" --> deploy["purgeForNewBuild(): clearBuildKey(previous build's key),<br/>or nukeCache() when that build recorded none<br/>or CACHE_DEPLOY_PURGE=full"]
+  t5 -- "awaited before serving" --> deploy
+  deploy -- "previous build recorded a key" --> buildKey["One DELETE /keys/_NCH_BUILD_…,<br/>5 s timeout, ahead of other purges,<br/>sent again after 429 / 5xx (3 times in all)"]
+  deploy -- "otherwise" --> nuke["nukeCache()"]
+  buildKey --> queue
   t6 -- "background" --> nuke
   t7 --> keysPaths
   t7 -- "clearEdgeCache()" --> nuke
@@ -346,6 +349,9 @@ would be a limit per request.
   purge requested while another is in flight, which is sent after it. It goes
   ahead of everything waiting, so a new build's purge does not wait behind other
   purges. Key purges are still sent, after it.
+- **Build key purges.** A new build's purge of the previous build's key
+  (`enqueueBuildKeyPurge()`) also goes ahead of everything waiting and is sent
+  again after a refusal like a full purge, but covers no path purge.
 
 A site whose tags cover most of its pages, such as a menu rendered on every
 page, gets a full purge on nearly every revalidation. That clears what the CDN
@@ -400,8 +406,8 @@ is still sent.
 | Caller | Waits |
 |---|---|
 | First purge of a revalidation (`purgeNow`) | 10s. Not at all when a pause has at least 10s left (`EdgeCacheClear.revalidationWaitMs`): nothing would be sent before it stopped waiting, and a CMS that retries on timeout would add to the load. Through a shorter pause it waits, so the purge goes out while the request is being served and the instance has CPU |
-| Full purge of a new build, before serving (both handlers) | 10s, and only for the answer to the first request (`nukeCacheWithFirstAnswer()`). A refused purge is sent again in the background |
-| Background clean-up's full purge | 10s, or up to 20s when this process first waits on its own earlier attempt. It holds a lock while it waits |
+| Purge of a new build, before serving (both handlers): the previous build's key, or the whole cache | 10s, and only for the answer to the first request (`clearBuildKeyWithFirstAnswer()` or `nukeCacheWithFirstAnswer()`). A refused purge is sent again in the background |
+| Background clean-up's purge (the job's `purgeKey`, or the whole cache) | 10s, or up to 20s when this process first waits on its own earlier attempt. It holds a lock while it waits |
 | Shutdown flush of second purges | Until the deadline `flushSharedTagsMapping()` was given; warns if they are not all answered by then |
 | Public `clearEdgeCachePaths()`, `clearEdgeCache()` | The real result, at most until the queue gives up |
 
@@ -522,14 +528,26 @@ the rest are deduplicated and sorted, and the result replaces the header in both
 places, since Node applies `writeHead`'s headers after `setHeader`. Tags are not
 encoded, because the purge sends the same string.
 
-**Limits.** At most `CACHE_SURROGATE_KEYS_MAX` keys (default 380, at most 385)
-and 8,000 bytes are sent. Cloud Run drops any response header line over 8,192
-bytes without an error. On Pantheon the header reaches the CDN with each key as
-a 20-character hash and up to 4 keys added, so at most 389 keys (385 from the
-app) fit. Over 389 the CDN gets no keys at all, so no purge (tag, path or full)
-removes the page before it expires. An app header over 8,192 bytes is dropped
-before the platform adds its keys, so tag purges miss the page; long tags reach
-that size well under the key limit.
+**Build key.** Every response the header is set on also carries the build's
+key (`src/utils/build-key.ts`): `_NCH_BUILD_` and the first 16 hex characters of
+a SHA-256 of the generation (`BUILD_ID[:deploymentId]`), read once per process.
+So does a response with no tags in `paths` and `both` modes, which carries it
+alone, and an optimized image the CDN stores (`public` with a positive
+`max-age`, `isStoredImage`). A response with no tags is still sent as
+`private, no-store` in keys mode: the build key does not let a revalidation
+reach it. Files under `/_next/static/` get none, since their names change with
+their content, and neither does a process whose generation is a `fallback-*`.
+A deploy purges the previous build's key (section 6). The key is not
+remembered as sent, so a learned revalidation never purges it.
+
+**Limits.** At most `CACHE_SURROGATE_KEYS_MAX` keys (default 380, at most 385),
+the build key included, and 8,000 bytes are sent. Cloud Run drops any response
+header line over 8,192 bytes without an error. On Pantheon the header reaches
+the CDN with each key as a 20-character hash and up to 4 keys added, so at most
+389 keys (385 from the app) fit. Over 389 the CDN gets no keys at all, so no
+purge (tag, path or full) removes the page before it expires. An app header over
+8,192 bytes is dropped before the platform adds its keys, so tag purges miss the
+page; long tags reach that size well under the key limit.
 
 **Shared renders.** Next can answer a request from another request's render, so
 that request records no tags. It then gets the keys most recently built for the
@@ -591,7 +609,7 @@ would not cover it:
 
 | Reason | Where |
 |---|---|
-| Served from Next's response cache (`x-nextjs-cache`) with no tags recorded, and no `Surrogate-Key` or `Cache-Tag` set by the app, except under `/_next/static/` and the image optimizer (`/_next/image`), which a new build's full purge covers | `setSurrogateKey` |
+| Served from Next's response cache (`x-nextjs-cache`) with no tags recorded, and no `Surrogate-Key` or `Cache-Tag` set by the app, except under `/_next/static/` (content-hashed names) and the image optimizer (`/_next/image`, which a new build's purge reaches by the build key) | `setSurrogateKey` |
 | A path tag is not valid (a path with a comma or space, or over 256 characters) | `setSurrogateKey` |
 | A tag, or a key the app set, is not valid | `setSurrogateKey` |
 | The tags are over either limit | `setSurrogateKey` |
@@ -631,15 +649,20 @@ sequenceDiagram
   end
   N->>G: read build-meta.json
   alt generation differs (or the stored metadata is not valid JSON)
-    N->>P: full purge, before serving (waits up to 10 s for the first answer, none without OUTBOUND_PROXY_ENDPOINT)
-    P->>CDN: purge everything
-    N->>G: create route-cache-cleanup.json for this generation (conditional write, left alone if it is already this generation's, replaced if another's), noting a failed purge as purgePending, first retried 1 min later (on an existing job too, with a fresh count of retries, unless that job already owes a purge). A job for this generation created before the replaced build was recorded was left by an earlier deploy of the same build (a rollback to a version that ignores the job, then a redeploy), and is replaced
+    alt the previous build-meta.json records a buildKey, and CACHE_DEPLOY_PURGE is not full
+      N->>P: purge the previous build's key, before serving (waits up to 10 s for the first answer, none without OUTBOUND_PROXY_ENDPOINT)
+      P->>CDN: purge every response stored with that key
+    else no buildKey recorded (a version without build keys, CACHE_SURROGATE_KEYS=off), or CACHE_DEPLOY_PURGE=full
+      N->>P: full purge, before serving (as above)
+      P->>CDN: purge everything
+    end
+    N->>G: create route-cache-cleanup.json for this generation (conditional write, left alone if it is already this generation's, replaced if another's), noting a failed purge as purgePending, with the key it was for as purgeKey (none for a full purge), first retried 1 min later (on an existing job too, with a fresh count of retries, unless that job already owes a purge). A job for this generation created before the replaced build was recorded was left by an earlier deploy of the same build (a rollback to a version that ignores the job, then a redeploy), and is replaced
     alt keys mode
       N->>G: prune revalidations.json to those since the previous build's builtAt or newer than CACHE_REVALIDATIONS_MAX_AGE_DAYS (default 31), whichever keeps more, deleting nothing else (background). The bucket deletes objects 30 days after they are written, so no fetch-cache entry predates a pruned revalidation
     else paths, both
       N->>G: prune revalidations.json to those since the previous build's builtAt (when its prerenders were written, or when it was first recorded if the image's file times were reset to 1980), deleting fetch-cache entries under the pruned tags first (background, skipped if the previous build-meta.json has no builtAt)
     end
-    N->>G: write build-meta.json
+    N->>G: write build-meta.json, with this build's buildKey unless CACHE_SURROGATE_KEYS=off
   else build-meta.json missing
     N->>G: write build-meta.json (no wipe, no purge)
   else build-meta.json cannot be read
@@ -648,7 +671,7 @@ sequenceDiagram
   Note over N: Requests are served from here on. The rest runs in the background, after a new generation and on every start whose generation is current (and again at most once a minute on route-cache reads)
   opt route-cache-cleanup.json exists for this generation, and its lock is free or expired
     N->>G: take the lock (conditional write: owner, expiresAt = now + 60 s), read it back
-    N->>P: full purge again if purgePending and purgeRetryAt has passed (1 min after the failed purge, then 1, 2, 4 and 8 min after each failed retry, and a job with only the purge left is not locked until then). Give up with an error after 5 runs that tried. An instance without OUTBOUND_PROXY_ENDPOINT drops it with a warning
+    N->>P: the same purge again (purgeKey, or the whole cache) if purgePending and purgeRetryAt has passed (1 min after the failed purge, then 1, 2, 4 and 8 min after each failed retry, and a job with only the purge left is not locked until then). Give up with an error after 5 runs that tried. An instance without OUTBOUND_PROXY_ENDPOINT drops it with a warning
     N->>G: delete route-cache/* one listed page (1,000) at a time from the recorded cursor, at most CACHE_INVALIDATION_DELETE_CONCURRENCY (50) in flight, skipping objects stamped with this generation. Each delete has ifGenerationMatch on the listed version. Skipped with CACHE_BUILD_INVALIDATION=off
     N->>G: after each page is listed (before its deletes) and after each page is done, stop if the job's GCS generation changed or the job is gone (taken over, finished, or replaced by a newer deploy), unless it is still this generation's job (another instance noted a failed purge on it: kept, and the job stays owed for a later run). A newer deploy replaces the job before any of its instances serves, so a listed page holding its entries is not deleted from. Every 15 s, also checked after each batch of deletes, renew the lock and record the cursor and totals, and at most every 5 min, log the progress
     opt paths or both mode (keys mode leaves tags.json as it is)
@@ -657,7 +680,7 @@ sequenceDiagram
     end
     N->>G: delete route-cache-cleanup.json (ifGenerationMatch) and log the totals, or, if the purge is still owed, release the lock and leave the job for a later run
   end
-  Note over N,G: The use cache handler checks use-cache/_build-meta.json when it is constructed and sends its own full purge, so a process that starts before both metadata files record the new build sends two full purges (_build-meta.json is rewritten right after its purge, so its window is shorter). Unlike the route handler it has no fallback-* skip, so a process whose build ID can't be read purges the whole CDN on every start and on every getUseCacheStats() call. It deletes no entries (each records its generation, and one from another generation is deleted when read), rewrites _build-meta.json on every start, and retries the check on its next read or write when the file cannot be read.
+  Note over N,G: The use cache handler checks use-cache/_build-meta.json when it is constructed and sends its own purge, of the buildKey that file records or else the whole cache, so a process that starts before both metadata files record the new build sends two purges (_build-meta.json is rewritten right after its purge, so its window is shorter). Unlike the route handler it has no fallback-* skip, so a process whose build ID can't be read purges the whole CDN on every start and on every getUseCacheStats() call. It deletes no entries (each records its generation, and one from another generation is deleted when read), rewrites _build-meta.json on every start, and retries the check on its next read or write when the file cannot be read.
 ```
 
 The check runs once per process, and any difference counts as a new generation,

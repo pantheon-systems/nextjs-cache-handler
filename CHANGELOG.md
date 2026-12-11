@@ -33,6 +33,12 @@ With the defaults:
   purged only the destination's URL.
 - Switching back to `paths` or `both` later uses a `tags.json` that lacks what
   was cached in keys mode: purge the whole CDN cache then.
+- A deploy purges the previous build's key instead of the whole CDN cache.
+  Files under `/_next/static/` carry no build key, so they stay cached across
+  deploys: a chunk whose content didn't change keeps its name. The first
+  deploy after upgrading still purges the whole CDN cache, because the build
+  it replaces recorded no key. `CACHE_DEPLOY_PURGE=full` keeps the whole-cache
+  purge.
 
 ### Added
 
@@ -53,10 +59,27 @@ With the defaults:
   `/_next/data` JSON route gets its page's tags, and `basePath` is left out.
   When Next.js's request data isn't found, a warning is logged once per process
   and the response gets its URL's tags only.
+- Each response the CDN can store, and each optimized image it stores
+  (`public` with a positive `max-age`), carries the build's key in
+  `Surrogate-Key`: `_NCH_BUILD_` and 16 hex characters of a SHA-256 of the
+  build ID and deployment ID. The key is recorded with the build in
+  `build-meta.json` (and the `'use cache'` handler's `_build-meta.json`), and
+  the next deploy purges it. Files under `/_next/static/` don't carry it. A
+  response with no tags still goes out as `private, no-store` in keys mode: the
+  build's key alone doesn't let a revalidation reach it. In `paths` and `both`
+  modes such a response carries the build's key alone. No key is added when
+  the build ID can't be read, or with `CACHE_SURROGATE_KEYS=off`, and the next
+  deploy then purges the whole CDN cache.
+- `CACHE_DEPLOY_PURGE`: `key` (default) purges the previous build's key on a
+  deploy, when that build recorded one, and the whole CDN cache otherwise.
+  `full` always purges the whole CDN cache. Another value logs a warning and
+  uses `key`. A refused key purge is sent again as a full purge is: by the
+  purge queue ahead of other purges, then by the deploy's background clean-up,
+  which records the key on `route-cache-cleanup.json`.
 - `CACHE_SURROGATE_KEYS_MAX` sets the most keys in one header (default `380`,
-  minimum `1`, maximum `385`). The header is also limited to 8,000 bytes,
-  because Cloud Run drops a longer header line and the CDN then stores the page
-  without keys.
+  minimum `1`, maximum `385`), the build's key included. The header is also
+  limited to 8,000 bytes, because Cloud Run drops a longer header line and the
+  CDN then stores the page without keys.
 - `CACHE_PURGE_MODE` chooses what a revalidation purges at the CDN: `keys`
   (default), `paths` or `both`, case ignored.
   - `paths` purges the affected pages' URLs and each tag as a key, as before. 
@@ -114,6 +137,8 @@ With the defaults:
   (<reason>), so the CDN keeps no copy it can't purge by key`, each as a JSON
   line with `"severity": "WARNING"`, at most once per path per minute and 100
   times a minute in all. The metrics line counts every one.
+- `[PurgeMode] CACHE_DEPLOY_PURGE="<value>" is not one of key, full; using
+  key`, once per value per server process.
 - `[PurgeMode] CACHE_PURGE_MODE="<value>" is not one of paths, both, keys; using
   keys` (`using paths` with `CACHE_SURROGATE_KEYS=off`), once per value per
   server process.
@@ -132,6 +157,9 @@ With the defaults:
 
 *Added:*
 
+- `Purging the previous build's responses at the CDN by their key <key>`, or
+  `Purging the whole CDN cache: <reason>`, once per deploy as a warning, after
+  `New build detected`.
 - One JSON line every 60 s per server process,
   `nextjs-cache-handler surrogate-key metrics`, with `responsesWithKeys`,
   `keysPerResponse`, `truncations`, `pathKeysAdded`, `noStoreOverrides` and
@@ -141,6 +169,13 @@ With the defaults:
 
 *Changed:*
 
+- The metrics line's `responsesWithKeys` and `keysPerResponse` count
+  optimized images and responses that carry only the build's key, and the
+  build's key in each response.
+- The `'use cache'` handler's `Edge cache purge on build invalidation failed:`
+  is now `Edge cache purge of the previous build's key <key> on build
+  invalidation failed:` or `Edge cache purge of the whole CDN cache on build
+  invalidation failed:`.
 - `[SharedRevalidations] Pruned <n> revalidation(s) older than the previous
   build` is now `Pruned <n> revalidation(s) older than <ISO time>`.
 - In keys mode, the route cache clean-up's warnings say

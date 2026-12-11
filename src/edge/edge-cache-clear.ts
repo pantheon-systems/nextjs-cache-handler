@@ -1,4 +1,6 @@
+import { BUILD_KEY_PREFIX } from '../utils/build-key.js';
 import { createLogger } from '../utils/logger.js';
+import { resolveDeployPurge } from './purge-mode.js';
 import { parseRetryAfter, purgeQueueFor, resolvePurgeMaxPaths, type PurgeOutcome } from './purge-queue.js';
 
 const edgeLog = createLogger('EdgeCacheClear');
@@ -167,13 +169,41 @@ export class EdgeCacheClear {
     );
   }
 
-  private async fullPurgeResult(answer: Promise<PurgeOutcome>): Promise<CacheClearResult> {
+  /**
+   * Purge a previous build's key (see build-key.ts) for a new build, in place
+   * of a full purge: sent ahead of other purges and again on refusal, as a full
+   * purge is. `firstAnswer` and `settled` are as in nukeCacheWithFirstAnswer().
+   * A key that can't be sent fails both.
+   */
+  clearBuildKeyWithFirstAnswer(key: string): {
+    firstAnswer: Promise<CacheClearResult>;
+    settled: Promise<CacheClearResult>;
+  } {
+    if (!isSendable(key, MAX_KEY_LENGTH)) {
+      const refused = Promise.resolve<CacheClearResult>({ success: false, error: 'malformed build key' });
+      return { firstAnswer: refused, settled: refused };
+    }
+    const url = `${this.baseUrl}/keys/${encodeURIComponent(encodeURIComponent(key))}`;
+    const { firstAnswer, settled } = purgeQueueFor(this.baseUrl).enqueueBuildKeyPurge(
+      key,
+      this.request(`build key ${key}`, url, PATH_OR_KEY_TIMEOUT_MS)
+    );
+    const what = `build key ${key}`;
+    return { firstAnswer: this.fullPurgeResult(firstAnswer, what), settled: this.fullPurgeResult(settled, what) };
+  }
+
+  /** Purge a previous build's key, through its retries: what clearBuildKeyWithFirstAnswer() settles with. */
+  async clearBuildKey(key: string): Promise<CacheClearResult> {
+    return this.clearBuildKeyWithFirstAnswer(key).settled;
+  }
+
+  private async fullPurgeResult(answer: Promise<PurgeOutcome>, what = 'entire edge cache'): Promise<CacheClearResult> {
     const startTime = Date.now();
     const outcome = await answer;
     const duration = Date.now() - startTime;
 
     if (outcome.ok) {
-      edgeLog.debug(`Cleared entire edge cache in ${duration}ms`);
+      edgeLog.debug(`Cleared ${what} in ${duration}ms`);
       return { success: true, statusCode: outcome.status, duration };
     }
     const error = outcome.status === undefined ? outcome.error : `HTTP ${outcome.status}: ${outcome.error}`;
@@ -366,6 +396,36 @@ export class EdgeCacheClear {
         edgeLog.error(`Background nuke error for ${context}:`, error);
       });
   }
+}
+
+const BUILD_KEY_PATTERN = new RegExp(`^${BUILD_KEY_PREFIX}[0-9a-f]{16}$`);
+
+/** A new build's CDN purge as sent: `key` is the previous build's key, or undefined for a full purge. */
+export interface NewBuildPurge {
+  firstAnswer: Promise<CacheClearResult>;
+  settled: Promise<CacheClearResult>;
+  key?: string;
+}
+
+/**
+ * The previous build's key, when its build metadata recorded a valid one and
+ * CACHE_DEPLOY_PURGE is not `full`; else undefined, for a full purge. A build
+ * recorded by a version without build keys, or with CACHE_SURROGATE_KEYS=off,
+ * recorded none: its responses do not carry one.
+ */
+export function previousBuildKeyToPurge(recorded: unknown): string | undefined {
+  if (resolveDeployPurge() === 'full') {
+    return undefined;
+  }
+  return typeof recorded === 'string' && BUILD_KEY_PATTERN.test(recorded) ? recorded : undefined;
+}
+
+/** Purge for a new build: the previous build's key (see previousBuildKeyToPurge), else the whole edge cache. */
+export function purgeForNewBuild(clearer: EdgeCacheClear, previousBuildKey: string | undefined): NewBuildPurge {
+  if (previousBuildKey) {
+    return { ...clearer.clearBuildKeyWithFirstAnswer(previousBuildKey), key: previousBuildKey };
+  }
+  return clearer.nukeCacheWithFirstAnswer();
 }
 
 /**

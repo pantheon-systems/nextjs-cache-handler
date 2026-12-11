@@ -75,6 +75,8 @@ export interface CleanupJob {
   deleteEntries: boolean;
   /** The CDN purge for the new build failed and is still owed; `purgeRuns` counts the background retries. */
   purgePending?: boolean;
+  /** The previous build's key that purge is for; absent for a purge of the whole site. */
+  purgeKey?: string;
   purgeRuns?: number;
   /** No run retries the purge before this time. */
   purgeRetryAt?: number;
@@ -129,8 +131,8 @@ export interface RouteCacheCleanupConfig {
   /** Generation stamped on a listed object (its custom metadata), or undefined. */
   generationOf: (file: File) => unknown;
   concurrency: () => number;
-  /** Purge the whole CDN; resolves to whether it worked. */
-  purge?: () => Promise<boolean>;
+  /** Send the purge the job owes: `purgeKey` when given, else the whole CDN. Resolves to whether it worked. */
+  purge?: (purgeKey: string | undefined) => Promise<boolean>;
   tagsMap: CleanupTagsMap;
   /** What an operator can do about failed deletes, from their error labels. */
   failureHints?: (labels: string[]) => string[];
@@ -223,7 +225,7 @@ export async function createCleanupJob(
   jobBucket: BucketRef,
   jobKey: string,
   keep: string,
-  opts: { deleteEntries: boolean; purgePending: boolean; replacedBuildAt?: number; now?: number }
+  opts: { deleteEntries: boolean; purgePending: boolean; purgeKey?: string; replacedBuildAt?: number; now?: number }
 ): Promise<'created' | 'exists'> {
   const now = opts.now ?? Date.now();
   const purgeRetryAt = now + PURGE_RETRY_DELAY_MS;
@@ -233,13 +235,14 @@ export async function createCleanupJob(
     if (exists && (!opts.purgePending || value.purgePending)) {
       return 'exists';
     }
+    const purgeKey = opts.purgeKey ? { purgeKey: opts.purgeKey } : {};
     const job: CleanupJob = exists
-      ? { ...value, purgePending: true, purgeRuns: 0, purgeRetryAt }
+      ? { ...withoutPurgeKey(value), purgePending: true, purgeRuns: 0, purgeRetryAt, ...purgeKey }
       : {
           keep,
           createdAt: now,
           deleteEntries: opts.deleteEntries,
-          ...(opts.purgePending ? { purgePending: true, purgeRetryAt } : {}),
+          ...(opts.purgePending ? { purgePending: true, purgeRetryAt, ...purgeKey } : {}),
           totals: emptyTotals(),
         };
     try {
@@ -252,6 +255,11 @@ export async function createCleanupJob(
       }
     }
   }
+}
+
+function withoutPurgeKey(job: CleanupJob): CleanupJob {
+  const { purgeKey: _purgeKey, ...rest } = job;
+  return rest;
 }
 
 export class RouteCacheCleanup {
@@ -341,7 +349,13 @@ export class RouteCacheCleanup {
         throw new LostJobError();
       }
       if (value.purgePending && !job.purgePending) {
-        job = { ...job, purgePending: true, purgeRuns: value.purgeRuns, purgeRetryAt: value.purgeRetryAt };
+        job = {
+          ...withoutPurgeKey(job),
+          purgePending: true,
+          purgeRuns: value.purgeRuns,
+          purgeRetryAt: value.purgeRetryAt,
+          ...(value.purgeKey ? { purgeKey: value.purgeKey } : {}),
+        };
       }
       generation = current;
     };
@@ -428,7 +442,7 @@ export class RouteCacheCleanup {
         // Not due yet: this run still deletes and prunes, and a later run retries the purge.
       } else if (job.purgePending && this.config.purge) {
         const purgeRuns = (job.purgeRuns ?? 0) + 1;
-        if (await this.config.purge()) {
+        if (await this.config.purge(job.purgeKey)) {
           log.warn(`CDN purge for build ${keep}, which failed when the build was recorded, has now been sent`);
           await renew({ purgePending: false, purgeRuns });
         } else if (purgeRuns >= MAX_PURGE_RUNS) {

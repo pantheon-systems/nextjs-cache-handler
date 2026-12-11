@@ -8,6 +8,7 @@ import { setRetryBaseDelayForTests } from '../../src/utils/gcs-delete-prefix.js'
 import { PURGE_RETRY_DELAY_MS } from '../../src/utils/route-cache-cleanup.js';
 import { PURGE_WAIT_MS } from '../../src/edge/edge-cache-clear.js';
 import { FULL_PURGE_ATTEMPTS, setPurgeBackoffBaseForTests } from '../../src/edge/purge-queue.js';
+import { buildSurrogateKey } from '../../src/utils/build-key.js';
 
 // Route/ISR invalidation keyed on the generation ID (build ID + optional deployment ID).
 let mockGenerationId = 'build-A';
@@ -590,6 +591,66 @@ describe('GcsCacheHandler build invalidation', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    describe('when the previous build recorded its build key', () => {
+      const keyA = buildSurrogateKey('build-A')!;
+      const keyPurges = () =>
+        vi
+          .mocked(fetch)
+          .mock.calls.filter(([url]) => url === `http://proxy.example.com:8080/rest/v0alpha1/cache/keys/${keyA}`);
+
+      beforeEach(() => {
+        store[metaKey] = JSON.stringify({ buildId: 'build-A', timestamp: 1, buildKey: keyA });
+      });
+
+      it("purges that key instead of the whole CDN, and records this build's key", async () => {
+        await serve();
+
+        expect(keyPurges()).toHaveLength(1);
+        expect(fullPurges()).toHaveLength(0);
+        expect(logged(warn)).toContain(
+          `[GcsCacheHandler] Purging the previous build's responses at the CDN by their key ${keyA}`
+        );
+        expect(JSON.parse(store[metaKey])).toMatchObject({
+          buildId: 'build-B',
+          buildKey: buildSurrogateKey('build-B'),
+        });
+      });
+
+      it('purges the whole CDN with CACHE_DEPLOY_PURGE=full', async () => {
+        process.env.CACHE_DEPLOY_PURGE = 'full';
+        try {
+          await serve();
+        } finally {
+          delete process.env.CACHE_DEPLOY_PURGE;
+        }
+
+        expect(keyPurges()).toHaveLength(0);
+        expect(fullPurges()).toHaveLength(1);
+        expect(logged(warn)).toContain('[GcsCacheHandler] Purging the whole CDN cache: CACHE_DEPLOY_PURGE=full');
+      });
+
+      it('sends a refused key purge again, then retries it from the clean-up with the same key', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+          refuseFullPurge(); // The same refusals, for the key purge the queue sends first and again.
+
+          await serve();
+
+          await vi.waitFor(() => expect(keyPurges()).toHaveLength(FULL_PURGE_ATTEMPTS));
+          expect(JSON.parse(store[jobKey])).toMatchObject({ purgePending: true, purgeKey: keyA });
+
+          vi.setSystemTime(Date.now() + PURGE_RETRY_DELAY_MS);
+          await serve();
+
+          expect(keyPurges()).toHaveLength(FULL_PURGE_ATTEMPTS + 1);
+          expect(fullPurges()).toHaveLength(0);
+          expect(store[jobKey]).toBeUndefined();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
     });
 
     it('does not purge again from the clean-up when the queue got the refused purge through', async () => {
