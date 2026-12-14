@@ -31,6 +31,50 @@ export function resolveTagsRefreshIntervalMs(
   return Number.isFinite(parsed) ? Math.max(100, Math.floor(parsed)) : DEFAULT_TAGS_REFRESH_INTERVAL_MS;
 }
 
+export const DEFAULT_REVALIDATIONS_MAX_AGE_DAYS = 31;
+/** Pantheon's cache buckets delete objects this many days after creation. */
+export const BUCKET_LIFECYCLE_DAYS = 30;
+
+const maxAgeWarnings = new Set<string>();
+
+function warnMaxAgeOnce(key: string, message: string): void {
+  if (!maxAgeWarnings.has(key)) {
+    maxAgeWarnings.add(key);
+    log.warn(message);
+  }
+}
+
+/**
+ * Days keys mode keeps a revalidation, from CACHE_REVALIDATIONS_MAX_AGE_DAYS.
+ * Warns once per process when it is not a positive number, or is not more
+ * than the bucket's lifecycle age.
+ */
+export function resolveRevalidationsMaxAgeDays(
+  raw: string | undefined = process.env.CACHE_REVALIDATIONS_MAX_AGE_DAYS
+): number {
+  if (raw === undefined || raw.trim() === '') {
+    return DEFAULT_REVALIDATIONS_MAX_AGE_DAYS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    warnMaxAgeOnce(
+      `invalid:${raw}`,
+      `CACHE_REVALIDATIONS_MAX_AGE_DAYS=${JSON.stringify(raw)} is not a positive number of days; ` +
+        `using ${DEFAULT_REVALIDATIONS_MAX_AGE_DAYS}`
+    );
+    return DEFAULT_REVALIDATIONS_MAX_AGE_DAYS;
+  }
+  if (parsed <= BUCKET_LIFECYCLE_DAYS) {
+    warnMaxAgeOnce(
+      `short:${raw}`,
+      `CACHE_REVALIDATIONS_MAX_AGE_DAYS=${parsed} is not more than the cache bucket's ` +
+        `${BUCKET_LIFECYCLE_DAYS}-day lifecycle: in keys mode a deploy can prune a revalidation while a fetch ` +
+        `entry cached before it is still stored, and that entry is then served again`
+    );
+  }
+  return parsed;
+}
+
 export interface SharedRevalidationsConfig {
   refreshIntervalMs?: number;
   /** How long record() keeps retrying a failed write. Default 5000 ms. */
@@ -230,13 +274,13 @@ export class SharedRevalidations {
   }
 
   /**
-   * Remove stored revalidations older than `cutoff`, after `beforeRemove` has
-   * handled what they still affect (it receives their tags; if it throws,
-   * nothing is removed). Removing last means a reader that has not seen the
-   * outcome of `beforeRemove` still sees the revalidation. Safe to run from
+   * Remove stored revalidations older than `cutoff`, after `beforeRemove`, if
+   * given, has handled what they still affect (it receives their tags; if it
+   * throws, nothing is removed). Removing last means a reader that has not seen
+   * the outcome of `beforeRemove` still sees the revalidation. Safe to run from
    * several instances at once. Returns the number of revalidations removed.
    */
-  async prune(cutoff: number, beforeRemove: (tags: string[]) => Promise<void>): Promise<number> {
+  async prune(cutoff: number, beforeRemove?: (tags: string[]) => Promise<void>): Promise<number> {
     const { value: initial } = await readJsonObject<SharedRevalidationMap>(this.bucket, this.key);
     const stale = Object.entries(initial ?? {})
       .filter(([, entry]) => !isRevalidation(entry) || entry.at < cutoff)
@@ -245,7 +289,7 @@ export class SharedRevalidations {
       return 0;
     }
 
-    await beforeRemove(stale);
+    await beforeRemove?.(stale);
 
     for (let attempt = 0; ; attempt++) {
       const { value: stored, generation } = await readJsonObject<SharedRevalidationMap>(this.bucket, this.key);
@@ -264,7 +308,7 @@ export class SharedRevalidations {
       }
       try {
         await writeJsonObject(this.bucket, this.key, kept, generation);
-        log.info(`Pruned ${removed} revalidation(s) older than the previous build`);
+        log.info(`Pruned ${removed} revalidation(s) older than ${new Date(cutoff).toISOString()}`);
         return removed;
       } catch (error) {
         if (isPreconditionFailure(error) && attempt < MAX_PRECONDITION_RETRIES) {
@@ -457,4 +501,5 @@ export async function flushSharedRevalidations(timeoutMs: number): Promise<boole
 /** @internal Test hook. */
 export function resetSharedRevalidationsForTests(): void {
   stores.clear();
+  maxAgeWarnings.clear();
 }

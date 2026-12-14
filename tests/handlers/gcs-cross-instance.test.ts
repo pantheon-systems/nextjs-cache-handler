@@ -567,7 +567,8 @@ describe('GcsCacheHandler across instances', () => {
         await flushGcsTagsMapping();
         await settle();
 
-        expect(bucket.json(TAGS_MAP)).toEqual({ 'stations:santiago': [santiago] });
+        // Keys mode does not write the map, so no flush finds the key.
+        expect(bucket.json(TAGS_MAP)).toBeUndefined();
         expect(fetch).not.toHaveBeenCalled();
       } finally {
         delete process.env.CACHE_PURGE_MODE;
@@ -677,6 +678,148 @@ describe('GcsCacheHandler across instances', () => {
       await deploy();
 
       expect(bucket.json(REVALIDATIONS)).toHaveProperty('older');
+    });
+  });
+
+  describe('deploy hand-over: pruning revalidations.json in keys mode', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const oldFetch = 'fetch-cache/a1b2c3.json';
+    let warn: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS = 'on';
+      warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      resetBuildInvalidationCheck();
+      const now = Date.now();
+      bucket.putJson('build-meta.json', { buildId: 'previous-build', timestamp: now - DAY, builtAt: now - DAY });
+      bucket.putJson(REVALIDATIONS, {
+        old: { expired: now - 32 * DAY, at: now - 32 * DAY },
+        recent: { expired: now - 29 * DAY, at: now - 29 * DAY },
+      });
+      bucket.putJson(TAGS_MAP, { old: ['a1b2c3'] });
+      bucket.putJson(oldFetch, { value: { kind: 'FETCH' }, lastModified: 1, tags: ['old'] });
+    });
+
+    afterEach(() => {
+      delete process.env.CACHE_PURGE_MODE;
+      delete process.env.CACHE_SURROGATE_KEYS;
+      delete process.env.CACHE_REVALIDATIONS_MAX_AGE_DAYS;
+      resetPurgeModeWarningsForTests();
+      resetBuildInvalidationCheck();
+      warn.mockRestore();
+    });
+
+    async function deploy() {
+      await newHandler().get('/route-cache/APP_PAGE/h/$/tags', { kind: 'APP_PAGE' } as any);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    it('drops revalidations older than 31 days and deletes no fetch entries', async () => {
+      await deploy();
+
+      expect(Object.keys(bucket.json(REVALIDATIONS) as object)).toEqual(['recent']);
+      // The bucket's lifecycle deleted every fetch entry older than that.
+      expect(bucket.objects.has(oldFetch)).toBe(true);
+      expect(bucket.json(TAGS_MAP)).toEqual({ old: ['a1b2c3'] });
+    });
+
+    it('keeps revalidations younger than CACHE_REVALIDATIONS_MAX_AGE_DAYS', async () => {
+      process.env.CACHE_REVALIDATIONS_MAX_AGE_DAYS = '40';
+
+      await deploy();
+
+      expect(Object.keys(bucket.json(REVALIDATIONS) as object).sort()).toEqual(['old', 'recent']);
+    });
+
+    it('keeps revalidations made since the previous build, however old', async () => {
+      const builtAt = Date.now() - 33 * DAY;
+      bucket.putJson('build-meta.json', { buildId: 'previous-build', timestamp: builtAt, builtAt });
+
+      await deploy();
+
+      expect(Object.keys(bucket.json(REVALIDATIONS) as object).sort()).toEqual(['old', 'recent']);
+    });
+
+    it('prunes by age when the previous build recorded no build time', async () => {
+      bucket.putJson('build-meta.json', { buildId: 'previous-build', timestamp: Date.now() - DAY });
+
+      await deploy();
+
+      expect(Object.keys(bucket.json(REVALIDATIONS) as object)).toEqual(['recent']);
+    });
+
+    it('warns at startup when CACHE_REVALIDATIONS_MAX_AGE_DAYS is 30 or less', () => {
+      process.env.CACHE_REVALIDATIONS_MAX_AGE_DAYS = '30';
+
+      newHandler();
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("CACHE_REVALIDATIONS_MAX_AGE_DAYS=30 is not more than the cache bucket's 30-day")
+      );
+    });
+  });
+
+  describe('tags.json in keys mode', () => {
+    const old = '/route-cache/APP_PAGE/old';
+    const fresh = '/route-cache/APP_PAGE/fresh';
+    const objectOf = (key: string) => `route-cache/${toObjectName(key)}.json`;
+    const storedMap = { posts: [old, 'a1b2c3'] };
+
+    beforeEach(() => {
+      resetBuildInvalidationCheck();
+      bucket.putJson('build-meta.json', { buildId: 'previous-build', timestamp: 1 });
+      bucket.putJson(
+        objectOf(old),
+        { value: page(['posts']), lastModified: 1, tags: ['posts'] },
+        {
+          generation: 'previous-build',
+        }
+      );
+      bucket.putJson(TAGS_MAP, storedMap);
+    });
+
+    afterEach(() => {
+      delete process.env.CACHE_PURGE_MODE;
+      delete process.env.CACHE_SURROGATE_KEYS;
+      resetPurgeModeWarningsForTests();
+      resetBuildInvalidationCheck();
+    });
+
+    /** A new build, set() of a page and a fetch entry, revalidateTag, and a shutdown flush. */
+    async function exercise() {
+      await newHandler().get(fresh, { kind: 'APP_PAGE' } as any);
+      await waitForRouteCacheCleanupsForTests();
+      await newHandler().set(fresh, page(['posts']) as any, { tags: ['posts'] } as any);
+      const fetchValue = { kind: 'FETCH', data: { headers: {}, body: 'x', status: 200 }, revalidate: 60 };
+      await newHandler().set('d4e5f6', fetchValue as any, { tags: ['posts'] } as any);
+      await newHandler().revalidateTag('posts');
+      await flushGcsTagsMapping();
+      await settle();
+    }
+
+    it('is not written across set(), revalidateTag and a new build, and is left in place', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS = 'on';
+
+      await exercise();
+
+      expect(bucket.writes.get(TAGS_MAP)).toBeUndefined();
+      expect(bucket.json(TAGS_MAP)).toEqual(storedMap);
+      // The rest of the hand-over still ran.
+      expect(bucket.objects.has(objectOf(old))).toBe(false);
+      expect(bucket.objects.has('route-cache-cleanup.json')).toBe(false);
+      expect(bucket.json(REVALIDATIONS)).toHaveProperty('posts');
+      expect(keyPurges()).toContain('posts');
+    });
+
+    it('is written in both mode', async () => {
+      process.env.CACHE_PURGE_MODE = 'both';
+
+      await exercise();
+
+      expect(bucket.writes.get(TAGS_MAP)).toBeGreaterThan(0);
+      expect(bucket.json(TAGS_MAP)).toEqual({ posts: ['a1b2c3', fresh, 'd4e5f6'] });
     });
   });
 

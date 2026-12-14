@@ -16,7 +16,7 @@ flowchart LR
 
   subgraph proc["Per process (in memory)"]
     manifest["Next tagsManifest<br/>(stale / expired per tag)"]
-    buffer["TagsBuffer<br/>pending tag → key adds"]
+    buffer["TagsBuffer<br/>pending tag → key adds<br/>(none in keys mode)"]
     delayed["DelayedPurges<br/>second purges on a timer"]
     tagts["use cache tag timestamps<br/>(reloaded in the background)"]
     served["servedAt<br/>route path → last time served from cache"]
@@ -30,7 +30,7 @@ flowchart LR
     route["route-cache/KEY.json<br/>pages, route handlers<br/>stamped with their generation"]
     fetchc["fetch-cache/KEY.json<br/>fetch, unstable_cache"]
     image["image-cache/KEY.json"]
-    tags["cache/tags/tags.json<br/>tag → cache keys"]
+    tags["cache/tags/tags.json<br/>tag → cache keys<br/>(not written in keys mode)"]
     reval["cache/tags/revalidations.json<br/>tag → stale/expired/at"]
     meta["build-meta.json<br/>generation = BUILD_ID[:deploymentId]"]
     uc["use-cache/KEY.json"]
@@ -115,8 +115,10 @@ sequenceDiagram
     opt nothing usable: render
       B->>B: render page
       B->>G: write route-cache/KEY.json (set)
+      opt paths or both mode
       B->>B: TagsBuffer.addTags(key, tags)
       Note over B,G: tags.json is flushed about every 5 s (CACHE_TAGS_FLUSH_INTERVAL_MS plus up to 25% jitter, backing off up to 60 s after failures): by an unref'd timer, or inline by the next set() with tags once due. Each flush is a conditional write, re-read and retried up to 3 times on a conflict, so it merges with other instances' writes.
+      end
       B->>CDN: ISR path purge for the page, plus for Pages its /_next/data route and, under a default locale, its unprefixed URL, in the background
     end
     B-->>CDN: page + Cache-Control, and Surrogate-Key with the tags of the entries read or written (CACHE_SURROGATE_KEYS=on, section 5)
@@ -171,9 +173,9 @@ build prerenders' tags (`needsAffectedKeys`), and builds no paths: each response
 carries its tags as `Surrogate-Key` (section 5), so a tag's key reaches every page it affects,
 whichever instance cached it. `revalidatePath` arrives as `_N_T_<path>` tags and is purged as those keys;
 `revalidatePath('/', 'layout')` purges `_N_T_/layout`, which every page carries, instead of the whole
-site. The `tags.json` flush purge (`purgeMissedRevalidations`) is not sent: the revalidation purged
-its tags as keys, which reach the page whatever `tags.json` held, and purges them again once every
-instance has applied it. The ISR purge of an App Router entry is its `_N_T_<path>` key (section 4).
+site. Keys mode does not write `tags.json` (section 2), so there is no flush and no flush purge
+(`purgeMissedRevalidations`): the revalidation purged its tags as keys, which reach the page whatever
+`tags.json` held, and purges them again once every instance has applied it. The ISR purge of an App Router entry is its `_N_T_<path>` key (section 4).
 
 When an instance learns of a revalidation made elsewhere (`SharedRevalidations.setOnLearned` →
 `purgeServedAfterRevalidation`), it purges only the paths it served from its cache since that
@@ -528,7 +530,11 @@ sequenceDiagram
     N->>P: full purge (awaited, before serving)
     P->>CDN: purge everything
     N->>G: create route-cache-cleanup.json for this generation (conditional write, left alone if it is already this generation's, replaced if another's), noting a failed purge as purgePending, first retried 1 min later (on an existing job too, with a fresh count of retries). A job for this generation created before the replaced build was recorded was left by an earlier deploy of the same build (a rollback to a version that ignores the job, then a redeploy), and is replaced
-    N->>G: prune revalidations.json to those since the previous build's builtAt (when its prerenders were written, or when it was first recorded if the image's file times were reset to 1980), deleting fetch-cache entries under the pruned tags first (background, skipped if the previous build-meta.json has no builtAt)
+    alt keys mode
+      N->>G: prune revalidations.json to those since the previous build's builtAt or newer than CACHE_REVALIDATIONS_MAX_AGE_DAYS (default 31), whichever keeps more, deleting nothing else (background). The bucket deletes objects 30 days after they are written, so no fetch-cache entry predates a pruned revalidation
+    else paths, both
+      N->>G: prune revalidations.json to those since the previous build's builtAt (when its prerenders were written, or when it was first recorded if the image's file times were reset to 1980), deleting fetch-cache entries under the pruned tags first (background, skipped if the previous build-meta.json has no builtAt)
+    end
     N->>G: write build-meta.json
   else build-meta.json missing
     N->>G: write build-meta.json (no wipe, no purge)
@@ -541,8 +547,10 @@ sequenceDiagram
     N->>P: full purge again if purgePending and purgeRetryAt has passed (1 min after the failed purge, then 1, 2, 4 and 8 min after each failed retry, and a job with only the purge left is not locked until then). Give up with an error after 5 runs that tried. An instance without OUTBOUND_PROXY_ENDPOINT drops it with a warning
     N->>G: delete route-cache/* one listed page (1,000) at a time from the recorded cursor, at most CACHE_INVALIDATION_DELETE_CONCURRENCY (50) in flight, skipping objects stamped with this generation. Each delete has ifGenerationMatch on the listed version. Skipped with CACHE_BUILD_INVALIDATION=off
     N->>G: after each page is listed (before its deletes) and after each page is done, stop if the job's GCS generation changed or the job is gone (taken over, finished, or replaced by a newer deploy), unless it is still this generation's job (another instance noted a failed purge on it: kept, and the job stays owed for a later run). A newer deploy replaces the job before any of its instances serves, so a listed page holding its entries is not deleted from. Every 15 s, also checked after each batch of deletes, renew the lock and record the cursor and totals, and at most every 5 min, log the progress
+    opt paths or both mode (keys mode leaves tags.json as it is)
     N->>G: unless route-cache-cleanup-removals.json already holds this job's removals (same generation and job createdAt, saved by an earlier run that stopped part-way), read tags.json's route keys (starting with /), list route-cache/ again, and as each page arrives decide to remove the keys whose object is not this generation's. Fetch keys stay. Save the decisions, with each object's GCS generation at the time, to route-cache-cleanup-removals.json, written only over the version read at the start of the prune. If another run of this job saved its decisions first, use those, whose removals may already be stored
     N->>G: queue the removals through the tags buffer and flush. They count as stored when no tags.json write failed during the flush and no updates were dropped (removals whose write fails are unqueued, so a later write does not store them). Once stored, list route-cache/ again and add back, with the tags each entry holds, the removed keys whose object is now this generation's or has a different GCS generation than at the decision (cached after its key was decided, by this build or by a newer one that replaced the job), and flush. A run that loses the job after its removals are stored still adds back before stopping, since its removals may have been written to tags.json after the new holder's add-back. A run that stops before the add-back is stored leaves the saved removals for the next run. Once the job is marked pruned, route-cache-cleanup-removals.json is deleted if it still holds this job's removals, at the GCS generation read
+    end
     N->>G: delete route-cache-cleanup.json (ifGenerationMatch) and log the totals, or, if the purge is still owed, release the lock and leave the job for a later run
   end
   Note over N,G: The use cache handler checks use-cache/_build-meta.json when it is constructed and sends its own full purge, so a process that starts before both metadata files record the new build sends two full purges (_build-meta.json is rewritten right after its purge, so its window is shorter). Unlike the route handler it has no fallback-* skip, so a process whose build ID can't be read purges the whole CDN on every start and on every getUseCacheStats() call. It deletes no entries (each records its generation, and one from another generation is deleted when read), rewrites _build-meta.json on every start, and retries the check on its next read or write when the file cannot be read.
@@ -587,10 +595,11 @@ is unique, so it would otherwise never hit).
 | `build-meta.json` write fails | The check is retried by the next handler, so each request purges the CDN again (the job already exists, so the delete is not started again) until a write succeeds. The clean-up then starts only from route-cache reads, at most once a minute | – |
 | Two revisions serving at once | Cold starts on either revision replace the clean-up job and fully purge in turn, so each deletes the other's entries and the CDN can cache old instances' pages after the new revision's purge (section 6) | – |
 | GCS read and write failures | A failed read is a silent miss, so the page is served from its build prerender if it has one, and re-rendered otherwise. A failed write is logged, but `set()` still records the tags and sends the ISR purge for an entry that was not stored | – |
-| Pending `tags.json` additions dropped | After 10 minutes of failed flushes, or at shutdown without `flushSharedTagsMapping()`, the keys are dropped and later revalidations of their tags don't purge those pages, except in keys mode, whose key purges reach them | README "How the mapping is written to GCS" |
-| `tags.json` loses route keys only at a deploy | Within one build, every URL cached adds keys (including junk URLs and case variants), so the object grows until the next deploy, and every revalidation downloads all of it. In keys mode revalidations do not read it, but it still grows | – |
+| Pending `tags.json` additions dropped | After 10 minutes of failed flushes, or at shutdown without `flushSharedTagsMapping()`, the keys are dropped and later revalidations of their tags don't purge those pages. Keys mode queues none | README "How the mapping is written to GCS" |
+| `tags.json` loses route keys only at a deploy | Within one build, every URL cached adds keys (including junk URLs and case variants), so the object grows until the next deploy, and every revalidation downloads all of it. Keys mode neither writes nor reads it | – |
+| Switching from keys mode back to `paths` or `both` | `tags.json` was not written while keys mode was on, so it lacks the keys of everything cached since the switch until each is cached again. Until then a revalidation's path purges miss those pages, and a deploy's prune of `revalidations.json` does not delete those fetch entries: one cached before a revalidation of its tag, and not cached again since, is served again once that revalidation is pruned | README "How the mapping is written to GCS" |
 | Build ID unreadable (`fallback-*`) | The route handler skips the build check (warning on every start): a deploy neither deletes nor purges for it, and it serves route entries from any generation. The `use cache` handler has no such skip: it purges the whole CDN and rewrites `_build-meta.json` on every start and `getUseCacheStats()` call, and other processes delete its entries when they read them | – |
-| `revalidations.json`, `use-cache/_tags.json` keep growing | `revalidations.json` is pruned only at a deploy, and never when the previous build recorded no `builtAt`, or recorded a 1980 `builtAt` (0.14.0 or earlier on an image whose file times were reset). `_tags.json` and each process's tag timestamps are never pruned. Old-generation `use cache` objects are deleted only when read | README "How long revalidations are kept" (revalidations.json only) |
+| `revalidations.json`, `use-cache/_tags.json` keep growing | `revalidations.json` is pruned only at a deploy, and outside keys mode never when the previous build recorded no `builtAt`, or recorded a 1980 `builtAt` (0.14.0 or earlier on an image whose file times were reset). In keys mode it keeps at least `CACHE_REVALIDATIONS_MAX_AGE_DAYS` (31) of revalidations. `_tags.json` and each process's tag timestamps are never pruned. Old-generation `use cache` objects are deleted only when read | README "How long revalidations are kept" (revalidations.json only) |
 | `use cache` tag write fails | `updateTags()` still resolves. The retry runs on an unref'd timer that `flushSharedTagsMapping()` does not flush, so it can be late or lost | – |
 | A refused path or key purge is not sent again | After a 429 or 5xx, or a timeout, the page stays in the CDN until it expires or is purged again. Only a full purge is sent again (section 4, the purge queue) | – |
 | A purge over `CACHE_PURGE_MAX_PATHS` clears the whole CDN cache | A tag on more than 200 pages purges every page of the site, tagged or not, and the origin serves them until the CDN refills. Raise the limit to purge by path. Keys mode sends revalidations no paths, so this does not apply to them | README "Limits on purge requests" |

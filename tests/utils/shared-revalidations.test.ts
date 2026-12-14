@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach, vi, afterEach, type MockInstance } from 'vitest';
 import { tagsManifest } from 'next/dist/server/lib/incremental-cache/tags-manifest.external.js';
-import { SharedRevalidations, resolveTagsRefreshIntervalMs } from '../../src/utils/shared-revalidations.js';
+import {
+  SharedRevalidations,
+  resetSharedRevalidationsForTests,
+  resolveRevalidationsMaxAgeDays,
+  resolveTagsRefreshIntervalMs,
+} from '../../src/utils/shared-revalidations.js';
 import { getTagRevalidation } from '../../src/utils/tags-manifest.js';
 import { hasStaleTags } from '../helpers/next-version.js';
 import { FakeBucket } from '../helpers/fake-bucket.js';
@@ -203,6 +208,53 @@ describe('SharedRevalidations', () => {
       const beforeRemove = vi.fn();
       expect(await store().prune(50, beforeRemove)).toBe(0);
       expect(beforeRemove).not.toHaveBeenCalled();
+    });
+
+    it('removes revalidations older than the cutoff without a beforeRemove', async () => {
+      expect(await store().prune(200)).toBe(2);
+      expect(bucket.json(KEY)).toEqual({ recent: { expired: 300, at: 300 } });
+    });
+  });
+
+  describe('resolveRevalidationsMaxAgeDays', () => {
+    let warn: MockInstance;
+
+    beforeEach(() => {
+      resetSharedRevalidationsForTests();
+      warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+
+    afterEach(() => warn.mockRestore());
+
+    it('defaults to 31 days', () => {
+      expect(resolveRevalidationsMaxAgeDays(undefined)).toBe(31);
+      expect(resolveRevalidationsMaxAgeDays(' ')).toBe(31);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('takes a number of days over the bucket lifecycle without a warning', () => {
+      expect(resolveRevalidationsMaxAgeDays('45')).toBe(45);
+      expect(resolveRevalidationsMaxAgeDays('30.5')).toBe(30.5);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('uses the default, with a warning, for a value that is not a positive number', () => {
+      for (const raw of ['soon', '0', '-5']) {
+        expect(resolveRevalidationsMaxAgeDays(raw)).toBe(31);
+      }
+      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('CACHE_REVALIDATIONS_MAX_AGE_DAYS="soon" is not a'));
+    });
+
+    it('keeps 30 days or less, and warns once per process', () => {
+      expect(resolveRevalidationsMaxAgeDays('30')).toBe(30);
+      expect(resolveRevalidationsMaxAgeDays('30')).toBe(30);
+      expect(resolveRevalidationsMaxAgeDays('7')).toBe(7);
+
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("CACHE_REVALIDATIONS_MAX_AGE_DAYS=30 is not more than the cache bucket's 30-day")
+      );
     });
   });
 

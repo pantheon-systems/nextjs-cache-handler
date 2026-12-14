@@ -398,6 +398,37 @@ describe('RouteCacheCleanup', () => {
     );
   });
 
+  it('leaves the tags map as it is when it is not in use (keys mode)', async () => {
+    const t = setup({ total: 100, current: 3 });
+    await t.create();
+    const log = silentLog();
+    await t.cleanup('a', { log, tagsMap: { ...t.tagsMap, inUse: () => false } }).resume(NEW);
+
+    expect(t.objects.live.size).toBe(3);
+    expect(t.tagsMap.routeKeysByObject).not.toHaveBeenCalled();
+    expect(t.tagsMap.remove).not.toHaveBeenCalled();
+    expect(t.tagsMap.flush).not.toHaveBeenCalled();
+    expect(t.jobBucket.objects.has(REMOVALS)).toBe(false);
+    expect(t.job()).toBeUndefined();
+    expect(t.objects.getFiles).toHaveBeenCalledTimes(1); // the delete's listing only
+  });
+
+  it('logs the tags map as left as it is under CACHE_BUILD_INVALIDATION=off in keys mode', async () => {
+    const t = setup({ total: 10 });
+    await t.create({ deleteEntries: false });
+    const log = silentLog();
+    await t.cleanup('a', { log, tagsMap: { ...t.tagsMap, inUse: () => false } }).resume(NEW);
+
+    expect(t.objects.live.size).toBe(10);
+    expect(log.warn.mock.calls.map(([m]) => m)).toContainEqual(
+      expect.stringMatching(
+        new RegExp(
+          `^Route cache clean-up for build ${NEW} finished: nothing deleted \\(CACHE_BUILD_INVALIDATION=off\\), tags map left as it is \\(keys mode\\), in \\d+ms over 1 run$`
+        )
+      )
+    );
+  });
+
   it('keeps the job while the CDN purge still fails, and a later run sends it without deleting or pruning again', async () => {
     const t = setup({ total: 10 });
     await t.create({ purgePending: true });
