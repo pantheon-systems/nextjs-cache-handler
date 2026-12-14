@@ -19,17 +19,14 @@ export async function streamToBytes(stream: ReadableStream<Uint8Array>): Promise
     }
   }
 
-  // Handle empty stream
   if (chunks.length === 0) {
     return new Uint8Array(0);
   }
 
-  // Single chunk optimization
   if (chunks.length === 1) {
     return chunks[0];
   }
 
-  // Concatenate all chunks
   const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
   const result = new Uint8Array(totalLength);
   let offset = 0;
@@ -65,10 +62,8 @@ export function bytesToStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
  * @returns A serialized entry suitable for JSON storage
  */
 export async function serializeUseCacheEntry(entry: UseCacheEntry): Promise<SerializedUseCacheEntry> {
-  // Convert stream to bytes
   const bytes = await streamToBytes(entry.value);
 
-  // Convert bytes to base64 for JSON-safe storage
   const base64Value = Buffer.from(bytes).toString('base64');
 
   return {
@@ -89,13 +84,11 @@ export async function serializeUseCacheEntry(entry: UseCacheEntry): Promise<Seri
  * @returns A UseCacheEntry with a ReadableStream value
  */
 export function deserializeUseCacheEntry(stored: SerializedUseCacheEntry): UseCacheEntry {
-  // Convert base64 back to bytes
   const bytes = stored.value ? Buffer.from(stored.value, 'base64') : new Uint8Array(0);
 
-  // Convert bytes to Uint8Array (Buffer is a subclass, but be explicit)
+  // Buffer is a Uint8Array subclass; the stream is given a plain Uint8Array.
   const uint8Array = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-  // Create stream from bytes
   const stream = bytesToStream(uint8Array);
 
   return {

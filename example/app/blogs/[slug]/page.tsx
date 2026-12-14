@@ -10,7 +10,6 @@ interface BlogPostPageProps {
 }
 
 export async function generateStaticParams() {
-  // Generate static params using cache service
   const blogs = await getBlogPosts();
   return blogs.map((blog) => ({
     slug: blog.slug,
@@ -33,15 +32,13 @@ export async function generateMetadata({ params }: BlogPostPageProps) {
   };
 }
 
-// Enable ISR with 10 minute revalidation for individual posts
 export const revalidate = 600;
 
 export default async function BlogPostPage({ params }: BlogPostPageProps) {
-  // Next.js will automatically cache this with ISR
   const {slug} = await params
   const blog: BlogPost | null = await getBlogPost(slug);
 
-  // Capture the generation time - this changes when ISR refreshes
+  // Capture the generation time. The generation time changes when ISR refreshes
   const generatedAt = new Date();
 
   if (!blog) {
@@ -59,7 +56,6 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
             ← Back to Blog
           </Link>
 
-          {/* ISR indicator */}
           <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded px-2 py-1">
             <span className="font-medium">ISR:</span>{' '}
             <time className="font-mono" dateTime={generatedAt.toISOString()}>
@@ -112,11 +108,9 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
             </header>
 
             <div className="prose prose-zinc dark:prose-invert max-w-none">
-              {/* Render blog content with proper formatting */}
               {blog.body.split('\n').map((paragraph, index) => {
                 if (paragraph.trim() === '') return <br key={index} />;
 
-                // Handle headers (simple markdown-like parsing)
                 if (paragraph.startsWith('# ')) {
                   return (
                     <h1 key={index} className="text-2xl font-bold mt-8 mb-4 text-zinc-900 dark:text-zinc-100">

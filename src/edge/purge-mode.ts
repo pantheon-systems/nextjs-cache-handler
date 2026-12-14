@@ -29,17 +29,19 @@ function warnOnce(key: string, message: string): void {
 }
 
 /**
- * Whether responses get a Surrogate-Key header with their cache tags: on unless CACHE_SURROGATE_KEYS=off.
- * Defined here rather than in the surrogate-keys module, because that module imports this one.
+ * Whether responses get a Surrogate-Key header with their cache tags: on unless
+ * CACHE_SURROGATE_KEYS=off. Defined here rather than in the surrogate-keys
+ * module, because the surrogate-keys module imports this module.
  */
 export function isSurrogateKeysSwitchOn(raw: string | undefined = process.env.CACHE_SURROGATE_KEYS): boolean {
   return (raw ?? '').trim().toLowerCase() !== 'off';
 }
 
 /**
- * The purge mode in effect. Unset or unknown gives `keys`, or `paths` when surrogate keys are off.
- * `keys` set explicitly gives `both` when surrogate keys are off: without them no response carries its
- * tags, so a key purge would remove nothing.
+ * The purge mode in effect. Unset or unknown gives `keys`, or `paths` when
+ * surrogate keys are off. `keys` set explicitly gives `both` when surrogate
+ * keys are off: without surrogate keys no response carries its tags, so a key
+ * purge would remove nothing.
  */
 export function resolvePurgeMode(
   raw: string | undefined = process.env.CACHE_PURGE_MODE,

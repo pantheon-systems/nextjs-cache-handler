@@ -23,10 +23,7 @@ const writeFile = promisify(fs.writeFile);
 const readFile = promisify(fs.readFile);
 const mkdir = promisify(fs.mkdir);
 
-/**
- * File-based cache handler for local development.
- * Stores cache entries in the .next/cache directory.
- */
+/** File-based cache handler for local development, in .next/cache. */
 export class FileCacheHandler extends BaseCacheHandler {
   private readonly baseDir: string;
   private readonly fetchCacheDir: string;
@@ -44,15 +41,15 @@ export class FileCacheHandler extends BaseCacheHandler {
     this.fetchCacheDir = path.join(this.baseDir, 'fetch-cache');
     this.routeCacheDir = path.join(this.baseDir, 'route-cache');
     this.imageCacheDir = path.join(this.baseDir, 'image-cache');
-    // Store build-meta.json outside .next/ to survive Next.js cache clearing during builds
+    // Outside .next/ so build-meta.json survives Next.js clearing it in builds
     this.buildMetaFile = path.join(process.cwd(), '.cache', 'build-meta.json');
     this.tagsDir = path.join(this.baseDir, 'tags');
     this.tagsMapFile = path.join(this.tagsDir, 'tags.json');
 
-    // Create tags buffer for batched writes (improves performance)
+    // Batches tag writes
     this.tagsBuffer = new TagsBuffer({
       flushIntervalMs: 100, // File system can handle faster flushes than GCS
-      // No generations on the local file system: nothing to precondition on.
+      // The local file system has no generations to precondition on.
       readTagsMapping: () => Promise.resolve({ mapping: this.readTagsMappingDirect(), generation: 0 }),
       writeTagsMapping: (mapping) => {
         this.writeTagsMappingDirect(mapping);
@@ -88,23 +85,17 @@ export class FileCacheHandler extends BaseCacheHandler {
         fs.writeFileSync(this.tagsMapFile, JSON.stringify({}, null, 2), 'utf-8');
       }
     } catch {
-      // Silently fail - tags mapping will be created on first write
+      // Ignore the failure. The first write creates the tags mapping
     }
   }
 
-  /**
-   * Read tags mapping, flushing any pending updates first to ensure accuracy.
-   */
+  /** Reads the tags mapping, flushing pending updates first. */
   protected async readTagsMapping(): Promise<Record<string, string[]>> {
-    // Flush pending updates before reading to ensure we have accurate data
     await this.tagsBuffer.flush();
     return this.readTagsMappingDirect();
   }
 
-  /**
-   * Direct read from file system without flushing buffer.
-   * Used internally by the buffer.
-   */
+  /** Reads the tags file without flushing the buffer. */
   private readTagsMappingDirect(): Record<string, string[]> {
     try {
       if (!fs.existsSync(this.tagsMapFile)) {
@@ -118,18 +109,12 @@ export class FileCacheHandler extends BaseCacheHandler {
     }
   }
 
-  /**
-   * Write tags mapping directly to file system.
-   * Used by the buffer for batched writes.
-   */
+  /** Writes the tags file directly. */
   protected async writeTagsMapping(tagsMapping: Record<string, string[]>): Promise<void> {
     this.writeTagsMappingDirect(tagsMapping);
   }
 
-  /**
-   * Direct write to file system (sync).
-   * Used internally by the buffer.
-   */
+  /** Writes the tags file synchronously, for the buffer. */
   private writeTagsMappingDirect(tagsMapping: Record<string, string[]>): void {
     try {
       fs.writeFileSync(this.tagsMapFile, JSON.stringify(tagsMapping, null, 2), 'utf-8');
@@ -139,16 +124,13 @@ export class FileCacheHandler extends BaseCacheHandler {
     }
   }
 
-  /**
-   * Override to use buffered updates instead of immediate writes.
-   */
+  /** Queues updates in the buffer instead of writing immediately. */
   protected override async updateTagsMapping(cacheKey: string, tags: string[], isDelete = false): Promise<void> {
     if (isDelete) {
       this.tagsBuffer.deleteKey(cacheKey);
     } else if (tags.length > 0) {
       this.tagsBuffer.addTags(cacheKey, tags);
     }
-    // Updates are queued and will be flushed automatically
     this.log.debug(`Queued tags update for ${cacheKey} (pending: ${this.tagsBuffer.pendingCount})`);
   }
 
@@ -218,7 +200,7 @@ export class FileCacheHandler extends BaseCacheHandler {
       await fs.promises.rm(this.routeCacheDir, { recursive: true, force: true });
       await fs.promises.mkdir(this.routeCacheDir, { recursive: true });
     } catch {
-      // Directory might not exist or can't be created - not critical
+      // The directory might not exist or can't be created. This is not critical
     }
   }
 }
@@ -271,9 +253,7 @@ async function countFiles(dir: string): Promise<number> {
   }
 }
 
-/**
- * Get cache statistics for the file-based cache.
- */
+/** Gets cache statistics for the file-based cache. */
 export async function getSharedCacheStats(options: SharedCacheStatsOptions = {}): Promise<CacheStats> {
   const fetchCacheDir = path.join(process.cwd(), '.next', 'cache', 'fetch-cache');
   const routeCacheDir = path.join(process.cwd(), '.next', 'cache', 'route-cache');
@@ -353,9 +333,7 @@ async function processJsonCacheFile(
   }
 }
 
-/**
- * Clear all cache entries for the file-based cache.
- */
+/** Clears all entries of the file-based cache, except static routes. */
 export async function clearSharedCache(): Promise<number> {
   const fetchCacheDir = path.join(process.cwd(), '.next', 'cache', 'fetch-cache');
   const routeCacheDir = path.join(process.cwd(), '.next', 'cache', 'route-cache');
@@ -367,7 +345,7 @@ export async function clearSharedCache(): Promise<number> {
   let preservedCount = 0;
 
   try {
-    // Clear fetch cache (data cache - always clearable)
+    // Clear fetch cache (data cache, always clearable)
     clearedCount += await clearFetchCache(fetchCacheDir, 'fetch');
 
     // Clear route cache (skip static routes)

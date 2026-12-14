@@ -18,12 +18,16 @@ export function setPurgeBackoffBaseForTests(ms: number): void {
 export const MAX_BACKOFF_MS = 30_000;
 /**
  * The purges still waiting are given up on once the pauses of refusals in a row
- * add up to this. With the default doubling that is the eighth refusal. It is a
- * sum of the pauses asked for, not time that has passed, so a timer that fires
- * late on a throttled instance cannot trigger it.
+ * add up to this. With the default doubling, the pauses reach this at the
+ * eighth refusal. The sum counts the pauses asked for, not time that has
+ * passed, so a timer that fires late on a throttled instance cannot cause the
+ * give-up.
  */
 export const GIVE_UP_AFTER_PAUSED_MS = 120_000;
-/** Times a full purge is sent before a refusal fails it. It can stand for hundreds of paths. */
+/**
+ * Times a full purge is sent before refusals fail the full purge. A full purge
+ * can replace hundreds of path purges.
+ */
 export const FULL_PURGE_ATTEMPTS = 3;
 
 function parseCount(raw: string | undefined): number {
@@ -89,7 +93,10 @@ interface Job {
    * with the refusal, and is replaced for the next attempt.
    */
   nextAnswer: Deferred;
-  /** Requested again while this one was in flight: sent once, after it. */
+  /**
+   * Requested again while the same purge is in flight: sent once, after the
+   * request in flight completes.
+   */
   followUp?: Job;
 }
 
@@ -115,20 +122,20 @@ function isRefusal(outcome: PurgeOutcome): boolean {
 
 /**
  * Every purge request one process sends to one purge target goes through here.
- *
- * Sending them unbounded took sites down: a tag on most of a site's pages meant
- * tens of thousands of requests started together, and the process could not
+ * Unbounded sending caused site outages: a tag on most of a site's pages
+ * started tens of thousands of requests together, and the process could not
  * open a socket for anything else until they finished.
  *
- * A purge waits for a free slot, or for a pause to end, for as long as that
- * takes, so callers that must not wait that long put their own limit on the
- * wait (settledWithin in edge-cache-clear.ts). What keeps the queue short is the
- * caller's cap on waiting paths: see `waitingPathCount`. Purges are given up on only
- * when the purge service has kept refusing through GIVE_UP_AFTER_PAUSED_MS of pauses.
+ * A purge waits for a free slot or the end of a pause for any length of time,
+ * so callers with a time limit cut the wait themselves (settledWithin in
+ * edge-cache-clear.ts). The caller's cap on waiting paths keeps the queue short
+ * (see `waitingPathCount`). Purges are given up on only when the purge service
+ * kept refusing through GIVE_UP_AFTER_PAUSED_MS of pauses.
  *
- * A repeat of a purge that has not started yet shares that request. A repeat
- * of one already in flight is sent once more after it, never joined: the
- * request in flight may have reached the CDN before the change it is repeated for.
+ * A repeat of a purge that has not started shares that request. A repeat of a
+ * purge in flight is sent once more after the request in flight completes. It
+ * is never joined: the request in flight may have reached the CDN before the
+ * change the repeat is for.
  */
 export class PurgeQueue {
   /** Waiting or in flight, by id. */
@@ -157,7 +164,7 @@ export class PurgeQueue {
   /**
    * A full purge, for a caller that must not wait through its retries.
    * `firstAnswer` is the answer to the first request sent for it after this
-   * call; `settled` is what enqueue() returns. They differ only when that
+   * call; `settled` is what enqueue() returns. They differ only when the first
    * request is refused and the full purge is sent again.
    */
   enqueueFullPurge(send: Send): { firstAnswer: Promise<PurgeOutcome>; settled: Promise<PurgeOutcome> } {
@@ -165,7 +172,10 @@ export class PurgeQueue {
     return { firstAnswer: job.nextAnswer.promise, settled: job.settled };
   }
 
-  /** The purge that covers this request: one already queued, or a new one. */
+  /**
+   * The purge that covers this request: an already queued purge, or a new
+   * purge.
+   */
   private jobFor(kind: PurgeKind, value: string, send: Send): Job {
     this.forgetOldRefusal();
     const fullPurge = this.nextFullPurge();
@@ -184,7 +194,8 @@ export class PurgeQueue {
     if (!existing.running) {
       return existing;
     }
-    // Not shared: the request in flight may have reached the CDN before the change this one is for.
+    // Not shared: the request in flight may have reached the CDN before the
+    // change this purge is for.
     if (!existing.followUp) {
       existing.followUp = this.createJob(id, kind, send);
       if (kind === 'full') {
@@ -212,8 +223,8 @@ export class PurgeQueue {
     if (this.nextFullPurge()) {
       return 0;
     }
-    // New when sending it means one more request: nothing is queued for it, or one is in
-    // flight with no follow-up booked yet.
+    // New when sending it means one more request: a purge for this path is not
+    // queued, or a purge for it is in flight with no follow-up booked yet.
     return [...new Set(values)].filter((value) => {
       const existing = this.jobs.get(jobId('path', value));
       return !existing || (existing.running && !existing.followUp);
@@ -253,7 +264,10 @@ export class PurgeQueue {
     return job;
   }
 
-  /** The full purge that has not started yet, if there is one: it covers any path purge requested before it starts. */
+  /**
+   * The full purge that has not started yet, if any: it covers any path purge
+   * requested before the full purge starts.
+   */
   private nextFullPurge(): Job | undefined {
     const fullPurge = this.jobs.get(FULL_PURGE_ID);
     return fullPurge?.running ? fullPurge.followUp : fullPurge;
@@ -295,13 +309,13 @@ export class PurgeQueue {
   }
 
   /**
-   * A refusal long ago says nothing about the service now. Without this a queue
-   * left empty after one would stay in recovery, and a refusal a day later would
-   * count as the next in a row.
+   * A refusal long ago says nothing about the service now. Without this, a
+   * queue left empty after a refusal would stay in recovery, and a refusal a
+   * day later would count as the next in a row.
    *
-   * Only when nothing is waiting or in flight: a pause timer that fired late, or
-   * requests that timed out, leave purges behind that belong to the same
-   * recovery, and those still go one at a time.
+   * Only when the queue is idle, with purges neither waiting nor in flight: a
+   * pause timer that fired late, or requests that timed out, leave purges
+   * behind that belong to the same recovery, and those still go one at a time.
    */
   private forgetOldRefusal(): void {
     const idle = this.jobs.size === 0;
@@ -310,7 +324,10 @@ export class PurgeQueue {
     }
   }
 
-  /** Starts the purges that are waiting, up to the limit. During a pause it starts none and sets the timer that ends it. */
+  /**
+   * Starts the purges that are waiting, up to the limit. During a pause no
+   * purge starts, and the timer that ends the pause is set.
+   */
   private startWaiting(): void {
     const now = Date.now();
     const pauseLeft = this.pausedUntil - now;
@@ -363,7 +380,8 @@ export class PurgeQueue {
       job.kind === 'full' &&
       isRefusal(outcome) &&
       job.attempts < FULL_PURGE_ATTEMPTS &&
-      // Giving up on what is waiting and keeping this one going would contradict each other.
+      // Giving up on what is waiting and keeping this full purge going would
+      // contradict each other.
       !gaveUp;
     if (sendAgain) {
       job.nextAnswer.resolve(outcome);
@@ -384,9 +402,11 @@ export class PurgeQueue {
   /** Back to the front of the queue, to be sent after a pause. Path and key purges are not sent again. */
   private sendFullPurgeAgain(job: Job): void {
     job.running = false;
-    // Its refusal may have arrived after the pause it belongs to had ended, and so started none.
+    // Its refusal may have arrived after the pause it belongs to had ended, so
+    // the refusal started no pause.
     this.pausedUntil = Math.max(this.pausedUntil, Date.now() + backoffBaseMs);
-    // The next attempt starts after any full purge requested meanwhile, so it serves as that one too.
+    // The next attempt starts after any full purge requested meanwhile, so the
+    // next attempt also counts as that full purge.
     if (job.followUp) {
       void job.nextAnswer.promise.then(job.followUp.nextAnswer.resolve);
       void job.settled.then(job.followUp.resolve);
@@ -397,10 +417,10 @@ export class PurgeQueue {
   }
 
   /**
-   * Pause after 429 or 5xx, for Retry-After if the response names one, else
-   * 1 s doubling up to MAX_BACKOFF_MS. Only a full purge is sent again (see run()).
-   * Purges keep being accepted and merged during the pause, and are sent after it.
-   * Returns whether it gave up on what was waiting.
+   * Pause after 429 or 5xx, for the Retry-After the response names, else 1s
+   * doubling up to MAX_BACKOFF_MS. Only a full purge is sent again (see run()).
+   * Purges keep being accepted and merged during the pause, and are sent after
+   * the pause. Returns whether it gave up on what was waiting.
    */
   private applyBackoff(outcome: PurgeOutcome, startedAt: number): boolean {
     // Sent before the current pause began: part of the burst that caused it, so it
@@ -448,7 +468,8 @@ export class PurgeQueue {
   }
 
   /**
-   * Fails the purges that are waiting; if none are, only logs the pause.
+   * Fails the purges that are waiting. If the queue is empty, only the pause is
+   * logged.
    *
    * Without this a service that never recovers would be sent one request per
    * pause for as long as purges waited, and the pause timer would hold the
@@ -485,7 +506,10 @@ export class PurgeQueue {
   }
 }
 
-/** One queue per purge target, not per clearer: Next constructs a handler, and so a clearer, per request. */
+/**
+ * One queue per purge target, not per clearer: Next constructs a handler, and
+ * with it a clearer, per request.
+ */
 const queues = new Map<string, PurgeQueue>();
 
 export function purgeQueueFor(target: string): PurgeQueue {

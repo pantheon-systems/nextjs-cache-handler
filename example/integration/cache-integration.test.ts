@@ -25,9 +25,6 @@ describe('Cache Integration Tests', () => {
   const tagsDir = path.join(cacheDir, 'tags')
   const tagsMappingPath = path.join(tagsDir, 'tags.json')
 
-  /**
-   * Start Next.js server for testing
-   */
   const startNextServer = (): Promise<void> => {
     return new Promise((resolve, reject) => {
       console.log('Starting Next.js server for cache integration tests...')
@@ -94,7 +91,7 @@ describe('Cache Integration Tests', () => {
   }
 
   /**
-   * Stop Next.js server
+   * Send a signal to the Next.js server process group
    */
   const killProcessGroup = (signal: NodeJS.Signals): void => {
     if (!nextServer?.pid) return
@@ -133,9 +130,6 @@ describe('Cache Integration Tests', () => {
     })
   }
 
-  /**
-   * Wait for server to be ready
-   */
   const waitForServer = async (): Promise<void> => {
     const maxAttempts = 30
     let attempts = 0
@@ -159,9 +153,6 @@ describe('Cache Integration Tests', () => {
     }
   }
 
-  /**
-   * Clear cache directory
-   */
   const clearCacheDirectory = async (): Promise<void> => {
     try {
       const exists = await fs.access(cacheDir).then(() => true).catch(() => false)
@@ -173,9 +164,6 @@ describe('Cache Integration Tests', () => {
     }
   }
 
-  /**
-   * List all files in a directory
-   */
   const listCacheFiles = async (dir: string): Promise<string[]> => {
     try {
       const exists = await fs.access(dir).then(() => true).catch(() => false)
@@ -188,9 +176,6 @@ describe('Cache Integration Tests', () => {
     }
   }
 
-  /**
-   * Read and parse cache file
-   */
   const readCacheFile = async (filePath: string): Promise<NextJsCacheFile | null> => {
     try {
       const content = await fs.readFile(filePath, 'utf-8')
@@ -201,9 +186,6 @@ describe('Cache Integration Tests', () => {
     }
   }
 
-  /**
-   * Read and parse tags mapping file
-   */
   const readTagsMapping = async (): Promise<TagsMapping | null> => {
     try {
       const content = await fs.readFile(tagsMappingPath, 'utf-8')

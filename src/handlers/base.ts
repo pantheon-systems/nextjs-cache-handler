@@ -59,10 +59,9 @@ interface FileSystemCacheLike {
 }
 type FileSystemCacheCtor = new (context: FileSystemCacheContext) => FileSystemCacheLike;
 
-// Lazily-resolved Next.js FileSystemCache constructor. The module is CJS
-// (`exports.default = FileSystemCache`); imported from ESM it surfaces as
-// `mod.default.default`, but we probe every interop shape defensively. Loaded
-// via dynamic import so it never lands in the edge bundle (Node-only path).
+// Next.js FileSystemCache constructor, loaded lazily by dynamic import so it
+// stays out of the edge bundle. The module is CJS and surfaces as
+// `mod.default.default` from ESM, so every interop shape is probed.
 let fileSystemCacheCtorPromise: Promise<FileSystemCacheCtor | null> | null = null;
 function loadFileSystemCacheCtor(): Promise<FileSystemCacheCtor | null> {
   if (!fileSystemCacheCtorPromise) {
@@ -77,8 +76,7 @@ function loadFileSystemCacheCtor(): Promise<FileSystemCacheCtor | null> {
 }
 
 /**
- * Reset the build invalidation check flag.
- * Useful for testing purposes.
+ * Reset the build invalidation state, for tests.
  * @internal
  */
 export function resetBuildInvalidationCheck(): void {
@@ -89,26 +87,21 @@ export function resetBuildInvalidationCheck(): void {
 
 export type { BuildMeta } from '../stores/types.js';
 
-/**
- * Abstract base class for cache handlers.
- * Provides shared functionality for tag mapping, serialization, and build invalidation.
- */
+/** Shared tag mapping, serialization and build invalidation for handlers. */
 export abstract class BaseCacheHandler {
   protected readonly context: FileSystemCacheContext;
   protected readonly handlerName: string;
   protected readonly log: Logger;
 
-  // Read-through fallback to Next's built-in FileSystemCache for build-time
-  // prerenders (lazily constructed on first miss). See getBuildPrerender.
-  // Memoized as an in-flight PROMISE (not a boolean flag) so concurrent
-  // callers racing on the first miss all await the same construction instead
-  // of a second caller observing the "already initializing" flag and reading
-  // the not-yet-assigned instance field as null (a false miss).
+  // Read-through fallback to Next's FileSystemCache for build-time prerenders
+  // (see getBuildPrerender). Memoized as a promise so concurrent first misses
+  // share one construction instead of reading an unassigned field as a miss.
   private buildPrerenderFallbackPromise: Promise<FileSystemCacheLike | null> | null = null;
 
-  // The in-flight initialize(), which get() and set() await, so a request is not served before a new
-  // build's CDN purge is sent and (file handler) does not read a previous build's route entry before
-  // the entry is deleted. The constructor can't await it. Cleared once awaited.
+  // The in-flight initialize(), awaited by get() and set(), so no request is
+  // served before a new build's CDN purge is sent and the file handler does not
+  // read a previous build's route entry before it is deleted. The constructor
+  // can't await it. Cleared once awaited.
   private initPromise: Promise<void> | null = null;
 
   constructor(context: FileSystemCacheContext, handlerName: string) {
@@ -145,10 +138,9 @@ export abstract class BaseCacheHandler {
   protected async initialize(): Promise<void> {
     await this.initializeTagsMapping();
 
-    // Only check build invalidation once per process. Memoized as a promise
-    // (not a flag set after the await) so handlers constructed concurrently on
-    // a cold start all wait for the one check instead of each running it.
-    // Skip during build phase to avoid race conditions with parallel workers
+    // Once per process. Memoized as a promise so handlers constructed
+    // concurrently on a cold start share one check. Skipped during the build
+    // phase to avoid races with parallel workers.
     if (!isBuildPhase()) {
       buildInvalidationPromise ??= this.checkBuildInvalidation().catch((error) => {
         buildInvalidationPromise = null; // let the next handler retry
@@ -203,11 +195,7 @@ export abstract class BaseCacheHandler {
     }
   }
 
-  /**
-   * Removes cache keys from all tag mappings they're associated with.
-   * This is used when cache entries are deleted to keep the tag mapping consistent.
-   * Empty tags are cleaned up automatically.
-   */
+  /** Removes `keysToRemove` from every tag's list and drops tags left empty. */
   private removeKeysFromAllTags(tagsMapping: Record<string, string[]>, keysToRemove: string[]): void {
     const keysSet = new Set(keysToRemove);
 
@@ -238,8 +226,8 @@ export abstract class BaseCacheHandler {
     // `buildId` holds the generation ID (build ID + deployment ID).
     const currentBuildId = getProcessGeneration();
     if (isFallbackGeneration(currentBuildId)) {
-      // Unique to this process, so it would purge the CDN and clean up the route
-      // cache on every cold start. build-meta.json is not written either.
+      // Unique to this process, so the check purges the CDN and cleans up the
+      // route cache on every cold start. build-meta.json is not written either.
       this.log.warn(
         `BUILD_ID unreadable (generation ${currentBuildId}); skipping build invalidation. Neither ` +
           `.next/BUILD_ID nor .next/build-manifest.json is readable under ${process.cwd()}, so a new build is ` +
@@ -336,8 +324,8 @@ export abstract class BaseCacheHandler {
     }
 
     // The image optimizer (`images.customCacheHandler: true`) calls get() with
-    // `{ kind: 'IMAGE', isFallback: false }` — check this before the fetch checks
-    // below, since it doesn't carry any of the fetchCache/fetchUrl/fetchIdx fields.
+    // `{ kind: 'IMAGE', isFallback: false }`, which has none of the fetch
+    // fields, so check it before the fetch checks.
     if ('kind' in ctx && ctx.kind === 'IMAGE') {
       return 'image';
     }
@@ -374,10 +362,8 @@ export abstract class BaseCacheHandler {
   // ============================================================================
 
   /**
-   * Extracts cache tags from the cached data's headers.
-   * Next.js stores tags in x-next-cache-tags header on the cached data
-   * regardless of minimal mode. This is a fallback for when ctx.tags is empty
-   * (common in Next.js 16.2+ for page cache entries).
+   * Extracts cache tags from the cached data's x-next-cache-tags header.
+   * Fallback for when ctx.tags is empty (common in Next.js 16.2+ page entries).
    */
   private extractTagsFromDataHeaders(data: CacheHandlerParametersSet[1]): string[] {
     if (!data || typeof data !== 'object') {
@@ -417,8 +403,8 @@ export abstract class BaseCacheHandler {
     try {
       const value = (entry.value ?? null) as { kind?: string; headers?: unknown } | null;
       const kind = value?.kind ?? '';
-      // Pages Router entries, with a redirect or a notFound (stored as null), carry no Next tags;
-      // the page and its /_next/data JSON share this entry.
+      // Pages Router entries, with a redirect or a notFound (stored as null),
+      // carry no Next tags; the page and its /_next/data JSON share this entry.
       const isPagesEntry = value === null || kind === 'PAGES' || kind === 'REDIRECT';
       if (!isPagesEntry && !ROUTE_KINDS.has(kind)) {
         return;
@@ -448,7 +434,7 @@ export abstract class BaseCacheHandler {
   /**
    * Whether a fetch entry carries a tag, or an implicit tag of the requesting
    * route, revalidated after it was written. Next.js 16 checks this itself;
-   * Next.js 15 leaves it to the FileSystemCache this handler replaces.
+   * Next.js 15 leaves the check to the FileSystemCache this handler replaces.
    */
   private hasExpiredFetchTags(entry: CacheHandlerValue, ctx?: CacheHandlerParametersGet[1]): boolean {
     if (nextChecksFetchTags || (entry.value as { kind?: string } | null)?.kind !== 'FETCH' || !ctx) {
@@ -480,19 +466,14 @@ export abstract class BaseCacheHandler {
       const entry = await this.readCacheEntry(cacheKey, cacheType);
 
       if (!entry) {
-        // Our store only holds entries written at *runtime*. The initial value
-        // for a statically prerendered route/handler is emitted at build to
-        // `<serverDistDir>/app|pages/<key>.body|.html|.meta` and is never
-        // written through this handler — so a plain store miss here would send
-        // Next off to regenerate the route on demand, discarding the build-time
-        // output (e.g. a `'use cache'` value computed during the build phase).
-        // Next's own FileSystemCache seeds itself from those files; since we
-        // replace it, we must reproduce that read-through.
-        //
-        // Doesn't apply to images: `/_next/image` requests are always resolved
-        // on demand (never build-time prerendered), and this fallback delegates
-        // to Next's page/fetch FileSystemCache, which doesn't understand the
-        // `kind: 'IMAGE'` ctx shape.
+        // Our store only holds entries written at runtime. A statically
+        // prerendered route's initial value is emitted at build under
+        // `<serverDistDir>` and never goes through this handler, so a
+        // plain miss would make Next regenerate the route and discard the
+        // build output (e.g. a `'use cache'` value). Next's FileSystemCache
+        // reads those files; we replace it, so we reproduce the read-through.
+        // Not for images: they are always resolved on demand, and
+        // FileSystemCache does not understand the `kind: 'IMAGE'` ctx.
         if (cacheType !== 'image') {
           const prerender = await this.getBuildPrerender(cacheKey, ctx);
           if (prerender) {
@@ -506,9 +487,10 @@ export abstract class BaseCacheHandler {
         return null;
       }
 
-      // revalidateTag keeps entries so a stale one can be served while it
-      // regenerates. An expired one must not be: Next.js 16.2 serves it as stale
-      // anyway, and 16.3 re-renders the whole route. FileSystemCache returns null.
+      // revalidateTag keeps entries so a stale entry can be served while it
+      // regenerates. An expired entry must not be served: Next.js 16.2 serves
+      // the expired entry as stale anyway, and 16.3 re-renders the whole
+      // route. FileSystemCache returns null.
       if (this.hasExpiredRouteTags(entry) || this.hasExpiredFetchTags(entry, ctx)) {
         this.log.debug(`MISS: ${cacheKey} (${cacheType}, expired tag)`);
         return null;
@@ -529,15 +511,11 @@ export abstract class BaseCacheHandler {
   }
 
   /**
-   * Read-through to Next.js's built-in FileSystemCache for build-time
-   * prerendered routes, used only when our own store misses.
-   *
-   * Safe against revalidation: the FileSystemCache we build shares the process
-   * `tagsManifest` external singleton that {@link revalidateTag} writes to, so
-   * FileSystemCache's own `areTagsExpired` check suppresses a build prerender
-   * whose tag has since been revalidated (returns null) rather than resurrecting
-   * stale content. Applies to both file- and GCS-backed handlers because
-   * build-time prerenders always live on local disk in the deployed image.
+   * Reads build-time prerendered routes through Next.js's FileSystemCache, only
+   * when our own store misses. It shares the process `tagsManifest` that
+   * {@link revalidateTag} writes to, so its areTagsExpired check returns null
+   * for a prerender whose tag was revalidated instead of serving stale
+   * content. Both handlers use it: build prerenders always live on local disk.
    */
   private async getBuildPrerender(
     cacheKey: CacheHandlerParametersGet[0],
@@ -618,12 +596,10 @@ export abstract class BaseCacheHandler {
     try {
       const { tags: ctxTags = [] } = ctx;
 
-      // Extract tags from the cached data's headers as well.
-      // In Next.js 16.2+, ctx.tags may be empty for page cache entries
-      // (see https://github.com/vercel/next.js/issues/78864), but the tags
-      // are always present in data.headers['x-next-cache-tags'].
-      // We merge both sources (deduplicated) to ensure we never miss tags,
-      // whether they come from ctx or from the cached data headers.
+      // Also take tags from the data headers: in Next.js 16.2+ ctx.tags may be
+      // empty for page entries (see the Next.js issue below), but
+      // data.headers['x-next-cache-tags'] has them. Merged, deduplicated.
+      // https://github.com/vercel/next.js/issues/78864
       const headerTags = this.extractTagsFromDataHeaders(incrementalCacheValue);
       const tags = [...new Set([...ctxTags, ...headerTags])];
 
@@ -664,18 +640,14 @@ export abstract class BaseCacheHandler {
 
     // Record the invalidation in Next.js's shared tagsManifest instead of
     // deleting entries, as FileSystemCache does. A stale entry stays servable
-    // while it regenerates, and PPR routes can resume from it; get() drops one
-    // whose tag has expired.
+    // while it regenerates, and PPR routes can resume from it; get() drops an
+    // entry whose tag has expired.
     //
-    // `durations.expire` (present when the caller passed a cacheLife profile,
-    // e.g. `revalidateTag(tag, 'minutes')`) sets a FUTURE expiry, which keeps
-    // areTagsExpired() false and areTagsStale() true — a soft/background
-    // revalidation. Omitting it while `durations` is still present (no
-    // `expire` on the profile) leaves any previously-set expiry untouched.
-    // No `durations` at all (e.g. `updateTag()`, which never carries a
-    // profile) forces an immediate/hard expiry — correct there, since
-    // updateTag's whole point is read-your-own-writes within the same action.
-    // This mirrors Next's own FileSystemCache.revalidateTag exactly.
+    // `durations.expire` (from a cacheLife profile, e.g.
+    // `revalidateTag(tag, 'minutes')`) sets a future expiry: a soft, background
+    // revalidation. `durations` without `expire` leaves any earlier expiry
+    // untouched. No `durations` (e.g. `updateTag()`) expires the tag at once,
+    // for read-your-own-writes. This mirrors FileSystemCache.revalidateTag.
     const now = Date.now();
     const revalidations: SharedRevalidationMap = {};
     for (const currentTag of tagArray) {
@@ -705,7 +677,7 @@ export abstract class BaseCacheHandler {
 
     this.log.info(`Revalidated tags ${tagArray.join(', ')}; ${new Set(affectedKeys).size} cache keys affected`);
 
-    // Hook for subclasses to perform additional cleanup (e.g., edge cache clearing)
+    // Subclass hook, e.g. for edge cache clearing
     await this.onRevalidateComplete(tagArray, affectedKeys, published);
   }
 
@@ -738,25 +710,22 @@ export abstract class BaseCacheHandler {
   }
 
   /**
-   * Whether onRevalidateComplete needs the cache keys of the revalidated tags. When it does not,
-   * revalidateTag skips reading the tags map and passes no keys. Default: it does.
+   * Whether onRevalidateComplete needs the cache keys of the revalidated
+   * tags. When onRevalidateComplete does not need them, revalidateTag skips
+   * reading the tags map and passes no keys. Default: the keys are needed.
    */
   protected needsAffectedKeys(): boolean {
     return true;
   }
 
-  /**
-   * Hook called after revalidation is complete.
-   * Subclasses can override to perform additional cleanup.
-   */
+  /** Called after revalidation completes. Default: nothing. */
   protected async onRevalidateComplete(_tags: string[], _affectedKeys: string[], _published = true): Promise<void> {
     // Default implementation does nothing
   }
 
   /**
-   * Hook called when a route cache entry is set (ISR page update), with the
-   * entry's kind (APP_PAGE, APP_ROUTE, PAGES) and its tags. Subclasses can
-   * override to perform edge cache invalidation.
+   * Called when a route cache entry is set (ISR page update), with the entry's
+   * kind (APP_PAGE, APP_ROUTE, PAGES) and its tags. Default: nothing.
    */
   protected onRouteCacheSet(_cacheKey: string, _kind?: string, _tags?: readonly string[]): void {
     // Default implementation does nothing
@@ -782,7 +751,7 @@ export abstract class BaseCacheHandler {
 
   resetRequestCache(): void {
     this.log.debug('RESET REQUEST CACHE: No-op for this cache handler');
-    // For persistent cache handlers, this is typically a no-op since we're not maintaining
-    // per-request caches. The storage backend is the source of truth.
+    // Persistent handlers keep no per-request cache; the backend is the source
+    // of truth.
   }
 }

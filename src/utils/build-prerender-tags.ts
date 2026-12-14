@@ -5,7 +5,7 @@ import { isDynamicRoutePath } from './route-paths.js';
 
 const log = createLogger('BuildPrerenderTags');
 
-/** tag -> route cache keys, for the routes prerendered at build. */
+/** Maps each tag to the route cache keys of the routes prerendered at build. */
 export type BuildPrerenderTags = Record<string, string[]>;
 
 interface PrerenderManifest {
@@ -16,15 +16,13 @@ interface PrerenderManifest {
 const READ_BATCH_SIZE = 64;
 
 // A prerender's `.meta` is written next to its `.html`/`.body`, whose mtime
-// Next uses as the entry's age; this allows for the gap between them.
+// Next uses as the entry's age; the margin covers the gap between them.
 const BUILT_AT_MARGIN_MS = 60_000;
 
-// A file mtime older than this was normalized, not written by the build.
-// Cloud Native Buildpacks set every mtime in an image to 1980-01-01 for
-// reproducible builds. Next.js takes a build prerender's age from its mtime,
-// so 16.4+ treats each one as past its `expire` (a year by default), re-renders
-// it in the foreground and returns `x-nextjs-cache: REVALIDATED`, discarding
-// the build-time output.
+// A file mtime before 2000-01-01 was normalized, not written by the build:
+// Cloud Native Buildpacks set every mtime to 1980-01-01. Next.js 16.4+ takes a
+// prerender's age from its mtime, so Next would treat each prerender as
+// expired and re-render it in the foreground, discarding the build-time output.
 export const NORMALIZED_MTIME_BEFORE = Date.UTC(2000, 0, 1);
 
 interface BuildPrerenderIndex {
@@ -40,7 +38,7 @@ const cache = new Map<string, Promise<BuildPrerenderIndex>>();
  * build output. Build prerenders are served from disk (see
  * BaseCacheHandler.getBuildPrerender) and never pass through set(), so the
  * shared tags map has no keys for them until they regenerate. Every instance
- * ships the same build output, so this needs no shared storage.
+ * ships the same build output, so these tags need no shared storage.
  */
 export async function loadBuildPrerenderTags(serverDistDir: string | undefined): Promise<BuildPrerenderTags> {
   return (await loadIndex(serverDistDir)).tags;
@@ -49,12 +47,12 @@ export async function loadBuildPrerenderTags(serverDistDir: string | undefined):
 /**
  * When the build's App Router prerenders were written, as Next measures their
  * age (file mtime), minus a margin; null without prerenders. A revalidation
- * older than this cannot affect them.
+ * older than the returned time cannot affect them.
  *
  * When the mtimes were normalized (see NORMALIZED_MTIME_BEFORE) they say
  * nothing about the build, and a 1980 time would keep every revalidation from
  * ever being pruned. `recordedAt`, when the build was first recorded (the time
- * BaseCacheHandler.getBuildPrerender dates the prerenders to), stands in.
+ * BaseCacheHandler.getBuildPrerender dates the prerenders to), is used instead.
  */
 export async function loadBuildTime(serverDistDir: string | undefined, recordedAt: number): Promise<number | null> {
   const { builtAt } = await loadIndex(serverDistDir);
@@ -63,8 +61,8 @@ export async function loadBuildTime(serverDistDir: string | undefined, recordedA
 }
 
 function loadIndex(contextServerDistDir: string | undefined): Promise<BuildPrerenderIndex> {
-  // Some handler instances get no serverDistDir (seen with a bundled copy on
-  // Next 16.3.8); the standalone server runs from the directory holding `.next`.
+  // Some handler instances get no serverDistDir (e.g. a bundled copy); the
+  // standalone server runs from the directory holding `.next`.
   const serverDistDir = contextServerDistDir ?? path.join(process.cwd(), '.next', 'server');
   let promise = cache.get(serverDistDir);
   if (!promise) {

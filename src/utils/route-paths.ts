@@ -39,7 +39,8 @@ export function cacheKeyToPurgePath(cacheKey: string): string | null {
 /**
  * Inverse of Next's escapePathDelimiters(segment, true), which route keys go
  * through: `%2F` `%23` `%3F` `%5C` -> `/ # ? \`, and `%252F` etc. -> `%2F`.
- * The CDN keys the decoded request path, so the purge must name it decoded too.
+ * The CDN keys the decoded request path, so the purge must name the path
+ * decoded too.
  */
 export function unescapePathDelimiters(routePath: string): string {
   return routePath.replace(/%(25)?(2f|23|3f|5c)/gi, (_match, escapedPercent: string | undefined, hex: string) =>

@@ -54,7 +54,7 @@ describe('tags-manifest compatibility', () => {
       expect(next.isStale?.(['posts'], now - 1000)).toBe(true);
     });
 
-    it('applies a soft revalidation whose expiry is still ahead from when it was made', () => {
+    it('applies a soft revalidation whose expiry is still ahead from when the revalidation was made', () => {
       const now = Date.now();
       setTagRevalidation('posts', { stale: now, expired: now + 60_000 });
 
@@ -62,7 +62,7 @@ describe('tags-manifest compatibility', () => {
       expect(next.isStale?.(['posts'], now + 1)).toBe(false);
     });
 
-    it('keeps the recorded revalidation when an older one arrives', () => {
+    it('keeps the recorded revalidation when an older revalidation arrives', () => {
       const now = Date.now();
       setTagRevalidation('posts', { expired: now });
       setTagRevalidation('posts', { expired: now - 60_000 });
@@ -79,16 +79,17 @@ describe('tags-manifest compatibility', () => {
       expect(next.isStale?.(['posts'], now - 1000)).toBe(true);
     });
 
-    it('falls back to the stale time when no expiry is given', () => {
+    it('falls back to the stale time when an expiry is not given', () => {
       const now = Date.now();
       setTagRevalidation('posts', { stale: now });
 
       expect(next.tagsManifest.get('posts')).toBe(now);
     });
 
-    // Next.js 15's isStale is `revalidatedAt >= timestamp` with no check against
-    // the current time, so a timestamp still ahead would mark every entry written
-    // before it stale, including the one regenerated in response.
+    // Next.js 15's isStale is `revalidatedAt >= timestamp` with no check
+    // against the current time, so a timestamp still ahead would mark every
+    // entry written before the timestamp stale, including the entry
+    // regenerated in response.
     const futureRevalidations = [
       { name: 'an expiry from an instance whose clock is ahead', revalidation: { expired: 3_000 } },
       { name: 'a soft revalidation from an instance whose clock is ahead', revalidation: { stale: 3_000 } },

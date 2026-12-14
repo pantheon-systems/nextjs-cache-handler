@@ -15,7 +15,7 @@ const log = createLogger('SharedRevalidations');
 
 export const DEFAULT_TAGS_REFRESH_INTERVAL_MS = 1000;
 
-/** Refresh interval from CACHE_TAGS_REFRESH_INTERVAL_MS (minimum 100 ms). */
+/** Refresh interval from CACHE_TAGS_REFRESH_INTERVAL_MS (minimum 100ms). */
 export function resolveTagsRefreshIntervalMs(
   raw: string | undefined = process.env.CACHE_TAGS_REFRESH_INTERVAL_MS
 ): number {
@@ -69,9 +69,12 @@ export function resolveRevalidationsMaxAgeDays(
 
 export interface SharedRevalidationsConfig {
   refreshIntervalMs?: number;
-  /** How long record() keeps retrying a failed write. Default 5000 ms. */
+  /** How long record() keeps retrying a failed write. Default 5000ms. */
   recordTimeoutMs?: number;
-  /** How long a write waits so near-simultaneous revalidations share it. Default 250 ms. */
+  /**
+   * How long a write waits so near-simultaneous revalidations share it.
+   * Default 250ms.
+   */
   batchWindowMs?: number;
 }
 
@@ -143,8 +146,8 @@ export class SharedRevalidations {
   }
 
   /**
-   * Run `callback` once none of `tags` is waiting to be stored: now if they
-   * are stored, otherwise after the retry that stores them.
+   * Run `callback` once all of `tags` are stored: now if they already are,
+   * otherwise after the retry that stores them.
    */
   whenStored(tags: string[], callback: () => void): void {
     if (tags.some((tag) => this.unwritten.has(tag))) {
@@ -280,10 +283,11 @@ export class SharedRevalidations {
 
   /**
    * Remove stored revalidations older than `cutoff`, after `beforeRemove`, if
-   * given, has handled what they still affect (it receives their tags; if it
-   * throws, nothing is removed). Removing last means a reader that has not seen
-   * the outcome of `beforeRemove` still sees the revalidation. Safe to run from
-   * several instances at once. Returns the number of revalidations removed.
+   * given, has handled what they still affect (`beforeRemove` receives their
+   * tags; if `beforeRemove` throws, the revalidations are not removed).
+   * Removing last means a reader that has not seen the outcome of
+   * `beforeRemove` still sees the revalidation. Safe to run from several
+   * instances at once. Returns the number of revalidations removed.
    */
   async prune(cutoff: number, beforeRemove?: (tags: string[]) => Promise<void>): Promise<number> {
     const { revalidations: initial } = await this.store.load();

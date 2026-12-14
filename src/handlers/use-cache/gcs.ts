@@ -92,23 +92,18 @@ export interface UseCacheGcsHandlerStores {
 }
 
 /**
- * Google Cloud Storage cache handler for Next.js 16 'use cache' directive.
- * Implements the cacheHandlers (plural) interface.
- *
- * Suitable for:
- * - Production/Pantheon environments
- * - Multi-instance deployments requiring shared cache
+ * Google Cloud Storage handler for the Next.js 16 'use cache' directive
+ * (cacheHandlers). For multi-instance deployments that share a cache.
  */
 export class UseCacheGcsHandler implements UseCacheHandler {
   private readonly bucket: Promise<Bucket>;
   private readonly cachePrefix: string;
   private readonly tagsKey: string;
-  // Resolved once per instance, not per call: getCacheGenerationId()'s last-resort
-  // fallback (no .next/BUILD_ID or build-manifest.json present) is
-  // `fallback-${Date.now()}`, which is NOT stable across separate calls --
-  // comparing a fresh get()-time value against a fresh set()-time value would
-  // spuriously mismatch even within the same build.
-  // Holds the generation ID; the `buildId`/`__buildId` field names are kept.
+  // Resolved once per instance: getCacheGenerationId()'s last-resort fallback
+  // (no .next/BUILD_ID or build-manifest.json) is `fallback-${Date.now()}`,
+  // which differs between calls, so a get()-time and a set()-time value would
+  // mismatch within one build. Holds the generation ID; the `buildId` and
+  // `__buildId` field names are kept.
   private readonly buildId: string = getCacheGenerationId();
   private readonly tagStore: UseCacheTagStore;
   private readonly buildMetaStore: BuildMetaStore;
@@ -164,12 +159,10 @@ export class UseCacheGcsHandler implements UseCacheHandler {
   private async initialize(): Promise<void> {
     if (this.initialized) return;
     await this.loadTagTimestamps();
-    // Unlike the per-entry __buildId check in get() (which only rejects a
-    // stale read once something happens to touch that specific entry), this
-    // proactively purges the EDGE cache the moment a new build is detected --
-    // without it, a page rendered via 'use cache' can keep being served stale
-    // from the CDN edge indefinitely after a redeploy, since nothing else in
-    // this handler ever tells Fastly to drop its copy.
+    // Unlike the per-entry __buildId check in get(), which only rejects a stale
+    // read once that entry is touched, this purges the CDN as soon as a new
+    // build is detected. Otherwise a page rendered via 'use cache' can stay
+    // stale at the edge after a redeploy, since nothing else drops its copy.
     // Not during `next build`: the new generation is recorded, and the CDN
     // purged, by the runtime that serves it (as in the route handler).
     if (!isBuildPhase()) {
@@ -192,13 +185,12 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     if (previousBuildId !== undefined && previousBuildId !== this.buildId) {
       log.info(`New build detected (${previousBuildId || '(unreadable)'} -> ${this.buildId}), clearing edge cache`);
 
-      // Awaited, not the usual fire-and-forget nukeCacheInBackground used
-      // for ordinary tag revalidation elsewhere: get()/set() block on
-      // initPromise (via ensureInitialized()) before touching the store,
+      // Awaited, unlike the fire-and-forget nukeCacheInBackground used for tag
+      // revalidation: get()/set() block on initPromise (ensureInitialized()),
       // so the purge is requested, and waited on for at most PURGE_WAIT_MS,
-      // before this process starts serving real traffic. Behind other purges
-      // or a pause it may still be waiting to be sent when that wait ends.
-      // Only the first answer is waited for: the queue sends a refused purge again.
+      // before this process serves real traffic. Behind other purges or a
+      // pause it may still be waiting to be sent when that wait ends. Only the
+      // first answer is waited for: the queue sends a refused purge again.
       if (this.edgeCacheClearer) {
         const result =
           (await settledWithin(this.edgeCacheClearer.nukeCacheWithFirstAnswer().firstAnswer, PURGE_WAIT_MS)) ??
@@ -235,7 +227,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       }
     } catch (error) {
       log.warn('Error loading tag timestamps:', error);
-      // Don't reset - keep existing in-memory state
+      // Don't reset. Keep the existing in-memory state
     }
   }
 
@@ -338,20 +330,16 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     );
   }
 
-  /**
-   * Check if an entry is expired based on revalidate time.
-   */
+  /** Whether an entry is past its revalidate time or has an invalidated tag. */
   private isExpired(entry: UseCacheEntry): boolean {
     const now = Date.now();
     const age = now - entry.timestamp;
     const revalidateMs = entry.revalidate * 1000;
 
-    // Entry is expired if it's older than revalidate time
     if (age > revalidateMs) {
       return true;
     }
 
-    // Also check if any of the entry's tags have been invalidated
     for (const tag of entry.tags) {
       const tagTimestamp = this.invalidatedAt(tag);
       if (tagTimestamp && tagTimestamp > entry.timestamp) {
@@ -362,9 +350,6 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     return false;
   }
 
-  /**
-   * Retrieve a cache entry.
-   */
   async get(cacheKey: string, softTags: string[]): Promise<UseCacheEntry | undefined> {
     log.debug(`GET: ${cacheKey}`);
 
@@ -407,12 +392,11 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       const stored: StoredUseCacheEntry = JSON.parse(data.toString());
 
       // An entry written by a different build must never be served as current:
-      // this store is keyed by cache key + environment only (no build scoping),
-      // and Pantheon Multidev environments are reused/redeployed in place, so a
-      // stale build's entry would otherwise be indistinguishable from a fresh
-      // one whenever revalidate/tags never touch it. Entries written before this
-      // check existed have no `__buildId` and are treated as valid (no forced
-      // mass-invalidation on rollout).
+      // this store is keyed by cache key and environment only, and Multidev
+      // environments are redeployed in place, so a stale build's entry would
+      // look fresh whenever revalidate or tags never touch it. Entries without
+      // `__buildId` (written before this check) are treated as valid, to avoid
+      // a mass invalidation on rollout.
       if (stored.__buildId && stored.__buildId !== this.buildId) {
         log.debug(`MISS: ${cacheKey} (stale build: ${stored.__buildId} != ${this.buildId})`);
         try {
@@ -425,10 +409,8 @@ export class UseCacheGcsHandler implements UseCacheHandler {
 
       const entry = deserializeUseCacheEntry(stored);
 
-      // Check expiration
       if (this.isExpired(entry)) {
         log.debug(`MISS: ${cacheKey} (expired)`);
-        // Optionally delete expired entry
         try {
           await file.delete();
         } catch {
@@ -448,10 +430,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     }
   }
 
-  /**
-   * Store a cache entry.
-   * CRITICAL: Must await pendingEntry before storing.
-   */
+  /** Stores a cache entry once its pending entry resolves. */
   async set(cacheKey: string, pendingEntry: Promise<UseCacheEntry>): Promise<void> {
     log.debug(`SET: ${cacheKey}`);
 
@@ -464,7 +443,6 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     await this.ensureInitialized();
 
     try {
-      // CRITICAL: Await the pending entry
       const entry = await pendingEntry;
       recordResponseTags(entry.tags);
 
@@ -475,8 +453,8 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       }
 
       const serialized = await serializeUseCacheEntry(entry);
-      // __buildId is our own addition (not part of SerializedUseCacheEntry) --
-      // see the matching check in get().
+      // __buildId is our own addition (not part of SerializedUseCacheEntry).
+      // See the matching check in get().
       const withBuildId = { ...serialized, __buildId: this.buildId };
       const gcsKey = this.getCacheKey(cacheKey);
       const file = (await this.bucket).file(gcsKey);
@@ -491,7 +469,8 @@ export class UseCacheGcsHandler implements UseCacheHandler {
           metadata: { contentType: 'application/json' },
         });
       } catch (error) {
-        // No other instance will have this value, so don't keep serving it here.
+        // Other instances will not have this value, so this instance stops
+        // serving it here.
         this.memory.delete(cacheKey);
         throw error;
       }
@@ -550,13 +529,10 @@ export class UseCacheGcsHandler implements UseCacheHandler {
   }
 
   /**
-   * Invalidate cache entries with matching tags.
-   *
-   * Updates tag timestamps so that subsequent get() calls for entries
-   * with these tags will return undefined (expired). CDN path-based
-   * purging is handled by the legacy cacheHandler which maintains the
-   * tag-to-path mapping — the use-cache handler only caches function
-   * return values (opaque keys), not URL-addressable pages.
+   * Invalidates entries with matching tags by updating tag timestamps, so later
+   * get() calls return undefined. CDN purging is done by the legacy
+   * cacheHandler, which maps tags to paths; this handler caches only function
+   * return values, not URL-addressable pages.
    */
   async updateTags(tags: string[], durations: number[]): Promise<void> {
     log.debug(`UPDATE TAGS: [${tags.join(', ')}]`);
@@ -575,10 +551,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     log.debug(`Updated ${tags.length} tag timestamps`);
   }
 
-  /**
-   * Get cache statistics for the use-cache entries in GCS.
-   * Returns information about all valid (non-expired) cache entries.
-   */
+  /** Gets statistics for the valid (non-expired) use-cache entries in GCS. */
   async getStats(): Promise<UseCacheStats> {
     log.debug('GET STATS');
 
@@ -588,7 +561,6 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     try {
       await this.ensureInitialized();
 
-      // List all files in the use-cache prefix
       const [files] = await (await this.bucket).getFiles({ prefix: this.cachePrefix });
 
       for (const file of files) {

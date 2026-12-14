@@ -6,7 +6,6 @@ export interface BlogPost {
   userId: number;
   title: string;
   body: string;
-  // Enhanced fields from API transformation
   slug: string;
   excerpt: string;
   author: {
@@ -19,14 +18,12 @@ export interface BlogPost {
   tags: string[];
 }
 
-// Enable ISR with 5 minute revalidation
 export const revalidate = 300;
 
 export default async function BlogsPage() {
-  // Next.js will automatically cache this with ISR
   const blogs: BlogPost[] = await getBlogPosts();
 
-  // Capture the generation time - this changes when ISR refreshes
+  // Capture the generation time. The generation time changes when ISR refreshes
   const generatedAt = new Date();
 
   return (
@@ -40,7 +37,6 @@ export default async function BlogsPage() {
             Thoughts, tutorials, and insights about web development
           </p>
 
-          {/* ISR indicator - shows when the page was generated */}
           <div className="mt-6 p-4 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
             <div className="flex items-center gap-2 text-amber-800 dark:text-amber-200">
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

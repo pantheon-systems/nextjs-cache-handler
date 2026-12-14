@@ -12,7 +12,7 @@ import { FakeBucket } from '../helpers/fake-bucket.js';
 
 const KEY = 'cache/tags/revalidations.json';
 
-// Two stores on one bucket stand in for two instances; tagsManifest is
+// Two stores on one bucket simulate two instances; tagsManifest is
 // cleared before each read so a test sees only what that store applied.
 describe('SharedRevalidations', () => {
   let bucket: FakeBucket;
@@ -100,7 +100,7 @@ describe('SharedRevalidations', () => {
     expect(bucket.json(KEY)).toEqual({ posts: { expired: 1, at: 1 } });
   });
 
-  it('runs whenStored callbacks once a delayed write lands', async () => {
+  it('runs whenStored callbacks once a delayed write is stored', async () => {
     vi.useFakeTimers();
     bucket.failWrites.set(KEY, { code: 503, times: 1_000 });
     const writer = store({ recordTimeoutMs: 2000 });
@@ -196,7 +196,7 @@ describe('SharedRevalidations', () => {
       expect(bucket.json(KEY)).toEqual({ old: { expired: 400, at: 400 }, recent: { expired: 300, at: 300 } });
     });
 
-    it('removes only malformed entries when nothing is older than the cutoff', async () => {
+    it('removes only malformed entries when the cutoff predates all entries', async () => {
       const beforeRemove = vi.fn();
       expect(await store().prune(50, beforeRemove)).toBe(1);
       expect(beforeRemove).toHaveBeenCalledWith(['broken']);
@@ -315,7 +315,7 @@ describe('SharedRevalidations', () => {
       await vi.advanceTimersByTimeAsync(500);
       expect(await first).toBe(false);
       expect(await joined).toBe(false);
-      // Waited the 500 ms left on the shared deadline, not its own 2000 ms.
+      // Waited the 500ms left on the shared deadline, not its own 2000ms.
       expect(joinedAt).toBe(12_000);
 
       // A read arriving after the deadline goes ahead at once.
@@ -351,7 +351,7 @@ describe('SharedRevalidations', () => {
       release();
     });
 
-    it('retries an unstored revalidation when a slow read finishes, though no cache read waited for it', async () => {
+    it('retries an unstored revalidation when a slow read finishes, though cache reads did not wait for it', async () => {
       bucket.failWrites.set(KEY, { code: 503, times: 1_000 });
       const writer = store({ recordTimeoutMs: 3000 });
       const recorded = writer.record({ posts: { expired: 1, at: 1 } });
@@ -369,7 +369,7 @@ describe('SharedRevalidations', () => {
       expect(bucket.json(KEY)).toEqual({ posts: { expired: 1, at: 1 } });
     });
 
-    it('does not wait when no read is due', async () => {
+    it('does not wait when a read is not due', async () => {
       const reader = store();
       await reader.refreshWithin(2000);
       stallReads();

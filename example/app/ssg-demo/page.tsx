@@ -1,7 +1,7 @@
 import Link from 'next/link';
 
-// This makes the page statically generated at build time
-// No revalidation - truly static until next build
+// The force-static setting makes the page statically generated at build time.
+// There is no revalidation, so the page stays static until the next build.
 export const dynamic = 'force-static';
 
 export const metadata = {
@@ -9,7 +9,7 @@ export const metadata = {
   description: 'Demonstrates Static Site Generation caching behavior in Next.js.',
 };
 
-// This will be called at build time
+// getStaticData will be called at build time
 async function getStaticData() {
   console.log('[SSG] Fetching data at build time...');
 
@@ -17,7 +17,8 @@ async function getStaticData() {
   const renderTime = buildTime; // In SSG, render time = build time
 
   try {
-    // Fetch some data that will be "frozen" at build time
+    // Fetch some data at build time. The data is not refetched until the
+    // next build
     const [postsRes, userRes] = await Promise.all([
       fetch('https://jsonplaceholder.typicode.com/posts?_limit=3'),
       fetch('https://jsonplaceholder.typicode.com/users/1')
@@ -59,8 +60,6 @@ async function getStaticData() {
 export default async function SSGDemoPage() {
   // This data will be the same for all users until the next build
   const staticData = await getStaticData();
-
-  // Use the static render time from build data (no dynamic generation)
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-900">

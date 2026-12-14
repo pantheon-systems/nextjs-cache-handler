@@ -1,7 +1,8 @@
 /**
- * Surrogate-Key capture (SITE-6374) in real `next start` processes, for the SITE-6373 scenarios.
- * Runs only with SURROGATE_KEYS_INTEGRATION set, as its own step after the main suite, because
- * it builds the same app and two builds in one directory can't run at once.
+ * Surrogate-Key capture in real `next start` processes. Runs only with
+ * SURROGATE_KEYS_INTEGRATION set, as its own step after the main suite,
+ * because this suite builds the same app and two builds in one directory can't
+ * run at once.
  */
 
 import { spawn, type ChildProcess } from 'child_process'
@@ -31,7 +32,8 @@ function run(script: string): Promise<void> {
   })
 }
 
-/** Starts `next start` and resolves as soon as it prints Ready, so the first requests hit a cold server. */
+/** Starts `next start` and resolves as soon as the server prints Ready, so the
+ * first requests hit a cold server. */
 function start(port: number, env: Record<string, string | undefined>): Promise<Server> {
   return new Promise((resolve, reject) => {
     const child = spawn('npm', ['run', 'start', '--', '-p', String(port)], {
@@ -90,7 +92,8 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
 
     beforeAll(async () => {
       server = await start(3301, { CACHE_SURROGATE_KEYS: 'on', CACHE_STALE_NO_CDN: 'on' })
-      // Warm up: the cache handler loads during the first request (boot gap, tested below).
+      // Warm up: the cache handler loads during the first request (boot gap,
+      // tested below).
       await get(`${server.base}/skey/isr?warm=1`)
     })
 
@@ -176,7 +179,8 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     })
   })
 
-  // Keys mode (SITE-6376) on real Next: pages whose tags all go out as keys stay cacheable, the rest are not stored.
+  // Keys mode on real Next: pages whose tags all go out as keys stay
+  // cacheable, the rest are not stored.
   describe('with CACHE_PURGE_MODE=keys', () => {
     let server: Server
 
@@ -255,7 +259,8 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       expect(cacheControlOf(page)).toMatch(/s-maxage=\d+/)
       expect(keysOf(page).sort()).toEqual(ssrKeys)
       const expected: Record<string, string[]> = {
-        // An App Router route handler: its URL's keys and its route file's /route tag.
+        // An App Router route handler: its URL's keys and its route file's
+        // /route tag.
         '/api/skey-dyn': [
           '_N_T_/api/layout',
           '_N_T_/api/skey-dyn',
@@ -271,7 +276,8 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
           '_N_T_/api/skey-api/page',
           '_N_T_/layout',
         ],
-        // A data route gets its page's keys, so revalidatePath('/skey-ssr') reaches both.
+        // A data route gets its page's keys, so revalidatePath('/skey-ssr')
+        // reaches both.
         [`/_next/data/${buildId}/skey-ssr.json`]: ssrKeys,
       }
       for (const [path, keys] of Object.entries(expected)) {
@@ -300,7 +306,8 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       )
     })
 
-    // Rewrites in next.config and middleware. Next.js says to call revalidatePath() with the destination.
+    // Rewrites in next.config and middleware. Next.js says to call
+    // revalidatePath() with the destination.
     it('gives a cached page reached through a rewrite the destination’s keys, from its cache entry', async () => {
       for (const path of ['/skey-alias/isr', '/skey-mw/isr']) {
         const response = await get(`${server.base}${path}`)
@@ -310,7 +317,8 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
       }
     })
 
-    // Next 15 does not record the path a rewrite sent the request to; Next 16 does.
+    // Next 15 does not record the destination path of a rewrite. Next 16
+    // records the destination path.
     it('gives an untagged response reached through a rewrite the keys of the visitor’s URL, its route file, and on Next 16 its destination', async () => {
       const routeFile = ['_N_T_/api/skey-rw/[id]/layout', '_N_T_/api/skey-rw/[id]/route']
       const cases: Record<string, { destination: string; routeFile: string[] }> = {
@@ -349,7 +357,8 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     })
   })
 
-  // Without the preload, a request in flight while the handler loads has no tags: it must not stay cacheable.
+  // Without the preload, a request in flight while the handler loads has no
+  // tags, so the request must not stay cacheable.
   describe('cold start without the preload, with CACHE_PURGE_MODE=keys', () => {
     let server: Server
 
@@ -366,8 +375,9 @@ describeWhenEnabled('Surrogate-Key capture in next start', () => {
     })
   })
 
-  // Control for S8: without the preload, requests in flight before Next loads the handler go untagged.
-  // Next 15 only: it loads the handler during the first request. On Next 16 the gap is a race.
+  // Control for S8: without the preload, requests in flight before Next loads
+  // the handler go untagged. Next 15 only: Next loads the handler during the
+  // first request. On Next 16 the gap is a race.
   const itOnNext15 = nextMajor === 15 ? it : it.skip
 
   describe('cold start without the preload', () => {

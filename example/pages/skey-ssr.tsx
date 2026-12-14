@@ -1,6 +1,7 @@
 import type { GetServerSideProps } from 'next';
 
-// getServerSideProps with its own shared-cache lifetime: no cache entry, so no tags.
+// getServerSideProps that sets its own shared-cache lifetime. The page has
+// no cache entry, so the page has no tags.
 export const getServerSideProps: GetServerSideProps = async ({ res }) => {
   res.setHeader('Cache-Control', 'public, s-maxage=60');
   return { props: { at: new Date().toISOString() } };

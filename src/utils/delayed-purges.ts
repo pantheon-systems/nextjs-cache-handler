@@ -25,8 +25,8 @@ interface Pending extends Required<DelayedPurge> {
 /**
  * CDN purges that must wait until every instance has applied a revalidation.
  * Run on a timer, not awaited, so the request that revalidated does not wait.
- * A timer starved of CPU (Cloud Run between requests) fires once the instance
- * runs again, at its next request.
+ * A timer that gets no CPU (Cloud Run between requests) fires once the
+ * instance runs again, at its next request.
  */
 export class DelayedPurges {
   private pending: Pending[] = [];
@@ -50,7 +50,10 @@ export class DelayedPurges {
     return this.pending.length;
   }
 
-  /** Send every purge now, waiting until it is due if that is before `deadline`, and for answers until `deadline`. For shutdown. */
+  /**
+   * For shutdown: wait until the last purge is due, or `deadline` if sooner,
+   * send every purge, then wait for answers until `deadline`.
+   */
   async flush(deadline: number): Promise<void> {
     if (this.pending.length === 0) {
       return;
@@ -96,7 +99,8 @@ export class DelayedPurges {
     }
     this.timerAt = at;
     this.timer = setTimeout(() => this.runDue(), Math.max(0, at - Date.now()));
-    // Never keeps a process (or `next build`) alive; flush() covers shutdown.
+    // The timer does not keep a process (or `next build`) alive.
+    // flush() covers shutdown.
     this.timer.unref?.();
   }
 
@@ -117,7 +121,7 @@ export class DelayedPurges {
 
   /**
    * One purge per target, each path and key once. By target, not instance:
-   * Next constructs a handler, and so a clearer, per request.
+   * Next constructs a handler, and a clearer, per request.
    */
   private async send(purges: Pending[]): Promise<void> {
     const byTarget = new Map<string, Pending[]>();

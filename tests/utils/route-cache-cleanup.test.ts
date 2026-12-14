@@ -292,7 +292,8 @@ describe('RouteCacheCleanup', () => {
       const t = setup({ total: 5000 });
       await t.create();
       const getFiles = t.objects.getFiles.getMockImplementation()!;
-      // The newer build replaces the job, then caches pages, all on the next page, before it is listed.
+      // The newer build replaces the job, then caches the objects of the next
+      // page before that page is listed.
       const newer = Array.from({ length: 1000 }, (_, i) => `${PREFIX}${String(1000 + i).padStart(7, '0')}.json`);
       let listings = 0;
       t.objects.getFiles.mockImplementation(async (query) => {
@@ -585,13 +586,15 @@ describe('RouteCacheCleanup', () => {
       const prefix = `Route cache clean-up for build ${NEW}:`;
       const progress = log.warn.mock.calls.map(([m]) => m).filter((m) => m.startsWith(prefix));
       expect(progress).toEqual([
-        // 6 min: the renewal during page 3's deletes records page 2's end.
+        // 6min: the renewal during page 3's deletes records page 2's end.
         `${prefix} deleted 2000 objects of earlier builds so far (2000 listed, 0 of this build kept), ` +
           `up to ${PREFIX}0001999.json, in run 1`,
-        // 12 min: page 6 holds only the running build's objects, so its end renews.
+        // 12min: page 6 holds only the running build's objects, so its end
+        // renews.
         `${prefix} deleted 5000 objects of earlier builds so far (6000 listed, 1000 of this build kept), ` +
           `up to ${PREFIX}0005999.json, in run 1`,
-        // 18 min and 24 min: the first page of the deciding listing, then of the add-back listing.
+        // 18min and 24min: the first page of the deciding listing, then of the
+        // add-back listing.
         `${prefix} deleted 5000 objects of earlier builds, pruning the tags map, in run 1`,
         `${prefix} deleted 5000 objects of earlier builds, pruning the tags map, in run 1`,
       ]);
@@ -664,7 +667,8 @@ describe('RouteCacheCleanup', () => {
     const lapsed: number[] = [];
     t.objects.getFiles.mockImplementation(async (query) => {
       const [files, ...rest] = await getFiles(query);
-      // Each delete takes a second (throttling), so the page takes 100 s at concurrency 10.
+      // Each delete takes a second (throttling), so the page takes 100s at
+      // concurrency 10.
       const slow = (files as any[]).map((file: any) => ({
         ...file,
         delete: async (options?: unknown) => {
@@ -972,7 +976,8 @@ describe('a prune that stops part-way', () => {
     s.onListing((n) => {
       if (n === 1) s.cacheLate();
     });
-    // The removals are stored; the add-back is not, and the instance stops with it queued.
+    // The removals are stored; the add-back is not, and the instance stops
+    // with the add-back queued.
     s.map.tagsMap.flush.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
       s.map.stored.delete(s.late);
       return false;
@@ -989,7 +994,7 @@ describe('a prune that stops part-way', () => {
     expect(s.map.stored.has(s.late)).toBe(true);
   });
 
-  it('adds back after losing the job, when its removals land after the instance that took over added keys back', async () => {
+  it('adds back keys when a removal is written after takeover', async () => {
     const s = setupStored();
     await s.t.create({ deleteEntries: false });
     s.onListing((n) => {
@@ -1128,7 +1133,8 @@ describe('purge notes, resumed cursors and purge retries', () => {
     let listings = 0;
     t.objects.getFiles.mockImplementation(async (query) => {
       if (++listings === 2) {
-        // Another instance of the same build, whose startup purge failed, notes it on the job.
+        // Another instance of the same build, whose startup purge failed,
+        // notes the failed purge on the job.
         await t.create({ purgePending: true });
       }
       return getFiles(query);
@@ -1144,9 +1150,10 @@ describe('purge notes, resumed cursors and purge retries', () => {
   });
 
   it('a failed purge noted while the background purge runs writes nothing, so the purge clears the job', async () => {
-    // After a sent purge, renew({ purgePending: false }) would clear a note it merged on a 412. A note
-    // is not written to the job between the purge and that renewal: the job already has
-    // purgePending: true, and createCleanupJob does not write to a job with purgePending: true.
+    // After a sent purge, renew({ purgePending: false }) would clear a note
+    // that renew merged on a 412. A note is not written to the job between
+    // the purge and that renewal: the job already has purgePending: true, and
+    // createCleanupJob does not write to a job with purgePending: true.
     const t = setup({ total: 10 });
     await t.create({ purgePending: true });
     t.advance(PURGE_RETRY_DELAY_MS); // the first background attempt is due
@@ -1174,7 +1181,9 @@ describe('purge notes, resumed cursors and purge retries', () => {
     const getFiles = t.objects.getFiles.getMockImplementation()!;
     let listings = 0;
     t.objects.getFiles.mockImplementation(async (query) => {
-      t.advance(RENEW_INTERVAL_MS); // the page's end renews, so its write meets the note's generation
+      // The page's end renews, so its write is checked against the note's
+      // generation.
+      t.advance(RENEW_INTERVAL_MS);
       if (++listings === 2) await t.create({ purgePending: true });
       return getFiles(query);
     });

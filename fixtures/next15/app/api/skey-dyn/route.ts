@@ -1,4 +1,5 @@
-// A dynamic route handler that sets its own shared-cache lifetime: no cache entry, so no tags.
+// A dynamic route handler that sets its own shared-cache lifetime. It has no
+// cache entry, so no tags.
 export const dynamic = 'force-dynamic';
 
 export async function GET() {

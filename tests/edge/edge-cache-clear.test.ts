@@ -42,7 +42,7 @@ describe('EdgeCacheClear', () => {
   });
 
   describe('nukeCache', () => {
-    // No pause before a refused full purge is sent again, so these do not wait real seconds.
+    // No pause before a refused full purge is resent, so tests skip real waits.
     beforeEach(() => setPurgeBackoffBaseForTests(0));
     afterEach(() => setPurgeBackoffBaseForTests(1000));
 
@@ -233,14 +233,13 @@ describe('EdgeCacheClear', () => {
       expect(result.paths).toEqual(['/ok']);
     });
 
-    it('pins what is sent for paths with spaces, query marks and tag-shaped values', async () => {
+    it('checks what is sent for odd paths and tag-shaped values', async () => {
       vi.mocked(fetch).mockResolvedValue({ ok: true, status: 200 } as Response);
 
       await new EdgeCacheClear().clearPaths(['/node/998', '/a b', '/what?', '_N_T_/blog']);
 
-      // Encoded twice, without the leading slash. The outbound proxy escapes the segment once
-      // more before the gateway (`url.PathEscape` in tenant-outbound-proxy's DeleteCachePath),
-      // which is where the third level seen in its logs (%25252F) comes from.
+      // Encoded twice, without the leading slash. A later hop escapes the
+      // encoded value again.
       const sent = vi.mocked(fetch).mock.calls.map(([url]) => String(url).split('/cache/paths/')[1]);
       expect(sent).toEqual(['node%252F998', 'a%2520b', 'what%253F', '_N_T_%252Fblog']);
     });
@@ -416,7 +415,7 @@ describe('EdgeCacheClear', () => {
       let respond!: (response: Response) => void;
       vi.mocked(fetch).mockImplementation(() => new Promise<Response>((resolve) => (respond = resolve)));
 
-      // One request in flight for /a; the repeats share the one sent after it.
+      // One request for /a is in flight; the repeats share the next /a request.
       const first = new EdgeCacheClear().clearPaths(['/a']);
       await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
       const repeats = Array.from({ length: 50 }, () => new EdgeCacheClear().clearPaths(['/a']));
@@ -520,7 +519,7 @@ describe('EdgeCacheClear', () => {
       const clearer = new EdgeCacheClear();
       await clearer.clearKeys(['tag/with/slashes']);
 
-      // Double-encoded for edge cache clearer
+      // Double-encoded, like paths
       expect(fetch).toHaveBeenCalledWith(
         `http://${mockEndpoint}/rest/v0alpha1/cache/keys/${encodeURIComponent(encodeURIComponent('tag/with/slashes'))}`,
         expect.any(Object)
