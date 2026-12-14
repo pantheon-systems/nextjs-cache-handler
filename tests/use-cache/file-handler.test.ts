@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { UseCacheFileHandler } from '../../src/handlers/use-cache/file.js';
+import { currentTimeMs } from '../../src/utils/clock.js';
 import type { UseCacheEntry } from '../../src/handlers/use-cache/types.js';
 import { streamToBytes } from '../../src/utils/stream-serialization.js';
 // Helper to create a test stream
@@ -57,6 +58,26 @@ describe('UseCacheFileHandler', () => {
   });
 
   describe('get', () => {
+    // Next.js 16.5 aborts a prerender that reads Date.now() as sync IO, and it
+    // calls these methods while regenerating a route handler.
+    it('reads no Date.now() in the calls Next makes during a prerender', async () => {
+      const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
+      await handler.set('test-key', Promise.resolve(createTestEntry({ tags: ['tag1'] })));
+      await handler.updateTags(['other-tag'], [0]);
+      const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => {
+        throw new Error('Date.now() read during a prerender');
+      });
+
+      try {
+        await handler.refreshTags();
+        expect(await handler.get('test-key', [])).toBeDefined();
+        expect(await handler.getExpiration(['other-tag'])).toBeGreaterThan(0);
+        expect(dateNow).not.toHaveBeenCalled();
+      } finally {
+        dateNow.mockRestore();
+      }
+    });
+
     it('should return undefined for non-existent cache entry', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
       const result = await handler.get('non-existent-key', []);
@@ -198,9 +219,9 @@ describe('UseCacheFileHandler', () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
       // First, update tags
-      const beforeUpdate = Date.now();
+      const beforeUpdate = currentTimeMs();
       await handler.updateTags(['expired-tag'], [0]);
-      const afterUpdate = Date.now();
+      const afterUpdate = currentTimeMs();
 
       // Get expiration should return a timestamp
       const expiration = await handler.getExpiration(['expired-tag']);
@@ -242,7 +263,7 @@ describe('UseCacheFileHandler', () => {
     it('expireTags invalidates like updateTags', async () => {
       const handler = new UseCacheFileHandler({ cacheDir: testCacheDir });
 
-      const before = Date.now();
+      const before = currentTimeMs();
       await handler.expireTags('blog', 'posts');
 
       expect(await handler.getExpiration('blog')).toBeGreaterThanOrEqual(before);

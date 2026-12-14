@@ -12,6 +12,7 @@ import { getTagRevalidation } from '../../utils/tags-manifest.js';
 import { toObjectName } from '../../utils/object-names.js';
 import { resolveTagsRefreshIntervalMs } from '../../utils/shared-revalidations.js';
 import { createLogger } from '../../utils/logger.js';
+import { currentTimeMs } from '../../utils/clock.js';
 import { getEnvironmentPrefix } from '../../utils/environment-prefix.js';
 import { getCacheGenerationId, isBuildPhase } from '../../utils/build-detection.js';
 import {
@@ -221,7 +222,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
     }
 
     try {
-      await file.save(JSON.stringify({ buildId: this.buildId, timestamp: Date.now() }), {
+      await file.save(JSON.stringify({ buildId: this.buildId, timestamp: currentTimeMs() }), {
         resumable: false,
         metadata: { contentType: 'application/json' },
       });
@@ -289,7 +290,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
         continue;
       }
 
-      if (!this.persistDirty || Date.now() < this.persistBlockedUntil) {
+      if (!this.persistDirty || currentTimeMs() < this.persistBlockedUntil) {
         return;
       }
 
@@ -341,7 +342,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
 
       const base = Math.min(PERSIST_BASE_BACKOFF_MS * 2 ** this.persistFailures, PERSIST_MAX_BACKOFF_MS);
       const delay = Math.round(base * (0.75 + Math.random() * 0.25));
-      this.persistBlockedUntil = Date.now() + delay;
+      this.persistBlockedUntil = currentTimeMs() + delay;
 
       const code = getErrorStatusCode(error);
       const reason = code === 429 ? 'rate limited (429)' : code ? `HTTP ${code}` : 'error';
@@ -385,7 +386,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       return known;
     }
     // A soft revalidation's `expired` is in the future; the moment it happened is `stale`.
-    const now = Date.now();
+    const now = currentTimeMs();
     return [known, revalidation.stale, revalidation.expired].reduce<number>(
       (latest, at) => (at !== undefined && at <= now && at > latest ? at : latest),
       0
@@ -396,7 +397,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
    * Check if an entry is expired based on revalidate time.
    */
   private isExpired(entry: UseCacheEntry): boolean {
-    const now = Date.now();
+    const now = currentTimeMs();
     const age = now - entry.timestamp;
     const revalidateMs = entry.revalidate * 1000;
 
@@ -566,11 +567,11 @@ export class UseCacheGcsHandler implements UseCacheHandler {
    * request that triggered it, which has CPU.
    */
   async refreshTags(): Promise<void> {
-    if (this.tagsReload || Date.now() < this.nextTagsReloadAt) {
+    if (this.tagsReload || currentTimeMs() < this.nextTagsReloadAt) {
       return;
     }
     log.debug('REFRESH TAGS');
-    this.nextTagsReloadAt = Date.now() + this.tagsRefreshIntervalMs;
+    this.nextTagsReloadAt = currentTimeMs() + this.tagsRefreshIntervalMs;
     this.tagsReload = this.loadTagTimestamps().finally(() => {
       this.tagsReload = null;
     });
@@ -616,7 +617,7 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       return;
     }
 
-    const now = Date.now();
+    const now = currentTimeMs();
 
     for (const tag of tags) {
       this.tagTimestamps.set(tag, now);

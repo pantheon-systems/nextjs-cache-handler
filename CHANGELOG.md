@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.2
+
+### Fixed
+
+- On Next.js 16.5, on-demand revalidation of a prerendered route handler that uses `'use cache'` no longer returns a 500. Next.js regenerates such a route as a prerender and calls the `'use cache'` handler from inside it, and 16.5 aborts a prerender that reads `Date.now()` as sync IO ("Route /node couldn't be rendered statically because it used `Date.now()`"). The GCS and file `'use cache'` handlers now read time from `performance.timeOrigin + performance.now()`, as Next.js's own default handler does.
+
 ## 0.14.1
 
 ### Fixed

@@ -4,6 +4,7 @@ import type { UseCacheEntry, UseCacheHandler, UseCacheStats, UseCacheEntryInfo }
 import { serializeUseCacheEntry, deserializeUseCacheEntry } from '../../utils/stream-serialization.js';
 import { getBuildStore } from './build-store.js';
 import { createLogger } from '../../utils/logger.js';
+import { currentTimeMs } from '../../utils/clock.js';
 import { safeJoin } from '../../utils/path-safety.js';
 import { toObjectName } from '../../utils/object-names.js';
 import { getCacheGenerationId, isBuildPhase } from '../../utils/build-detection.js';
@@ -91,7 +92,7 @@ export class UseCacheFileHandler implements UseCacheHandler {
    * Check if an entry is expired based on revalidate time.
    */
   private isExpired(entry: UseCacheEntry): boolean {
-    const now = Date.now();
+    const now = currentTimeMs();
     const age = now - entry.timestamp;
     const revalidateMs = entry.revalidate * 1000;
 
@@ -253,7 +254,7 @@ export class UseCacheFileHandler implements UseCacheHandler {
       return;
     }
 
-    const now = Date.now();
+    const now = currentTimeMs();
 
     for (const tag of tags) {
       this.tagTimestamps.set(tag, now);

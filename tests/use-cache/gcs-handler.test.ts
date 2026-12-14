@@ -35,6 +35,7 @@ vi.mock('@google-cloud/storage', () => {
 import { UseCacheGcsHandler, resolveUseCacheMemoryBytes } from '../../src/handlers/use-cache/gcs.js';
 import { createUseCacheHandler } from '../../src/index.js';
 import { streamToBytes } from '../../src/utils/stream-serialization.js';
+import { currentTimeMs } from '../../src/utils/clock.js';
 
 // Mock fetch for edge cache
 vi.stubGlobal('fetch', vi.fn());
@@ -358,6 +359,27 @@ describe('UseCacheGcsHandler', () => {
 
         expect(await handler.get('k', [])).toBeDefined();
       });
+
+      // Next.js 16.5 aborts a prerender that reads Date.now() as sync IO, and it
+      // calls these methods while regenerating a route handler.
+      it('reads no Date.now() in the calls Next makes during a prerender', async () => {
+        mockFile.exists.mockResolvedValue([true]);
+        mockFile.download.mockResolvedValue([Buffer.from(storedJson())]);
+        const handler = new UseCacheGcsHandler();
+        setTagRevalidation('tag1', { expired: Date.now() - 10_000 });
+        const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => {
+          throw new Error('Date.now() read during a prerender');
+        });
+
+        try {
+          await handler.refreshTags();
+          expect(await handler.get('k', [])).toBeDefined();
+          expect(await handler.getExpiration(['tag1'])).toBeGreaterThan(0);
+          expect(dateNow).not.toHaveBeenCalled();
+        } finally {
+          dateNow.mockRestore();
+        }
+      });
     });
 
     it('stops serving its own set() from memory when the GCS save fails', async () => {
@@ -558,9 +580,9 @@ describe('UseCacheGcsHandler', () => {
 
       const handler = new UseCacheGcsHandler();
 
-      const beforeUpdate = Date.now();
+      const beforeUpdate = currentTimeMs();
       await handler.updateTags(['expired-tag'], [0]);
-      const afterUpdate = Date.now();
+      const afterUpdate = currentTimeMs();
 
       const expiration = await handler.getExpiration(['expired-tag']);
       expect(expiration).toBeGreaterThanOrEqual(beforeUpdate);
@@ -604,7 +626,7 @@ describe('UseCacheGcsHandler', () => {
       mockFile.download.mockResolvedValue([Buffer.from('{}')]);
       const handler = new UseCacheGcsHandler();
 
-      const before = Date.now();
+      const before = currentTimeMs();
       await handler.expireTags('blog', 'posts');
 
       expect(await handler.getExpiration('blog')).toBeGreaterThanOrEqual(before);
