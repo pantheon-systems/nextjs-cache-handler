@@ -50,6 +50,14 @@ function sentPurges(): { paths: string[]; keys: string[]; nukes: number } {
 /** Background purges are fire-and-forget. */
 const settle = () => new Promise((r) => setTimeout(r, 50));
 
+// Written for paths mode, the default before keys. Keys mode is set where a test needs it.
+beforeEach(() => {
+  process.env.CACHE_PURGE_MODE = 'paths';
+});
+afterEach(() => {
+  delete process.env.CACHE_PURGE_MODE;
+});
+
 describe('GcsCacheHandler edge purges on revalidation', () => {
   let tempDir: string;
   let serverDistDir: string;
@@ -577,14 +585,15 @@ describe('GcsCacheHandler edge purges on revalidation', () => {
       });
     });
 
-    it('keys without CACHE_SURROGATE_KEYS=on purges as both: paths and keys', async () => {
+    it('keys with CACHE_SURROGATE_KEYS=off purges as both: paths and keys', async () => {
       process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS = 'off';
       tagsMapping = { posts: ['/blog/a'] };
 
       await newHandler().revalidateTag('posts');
 
       expect(sentPurges()).toEqual({ paths: ['/blog/a'], keys: ['posts'], nukes: 0 });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('CACHE_PURGE_MODE=keys needs CACHE_SURROGATE_KEYS=on'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('CACHE_PURGE_MODE=keys needs Surrogate-Key capture'));
     });
 
     it.each(['paths', 'both'])(

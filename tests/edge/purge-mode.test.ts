@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetPurgeModeWarningsForTests, resolvePurgeMode } from '../../src/edge/purge-mode.js';
+import {
+  isSurrogateKeysSwitchOn,
+  resetPurgeModeWarningsForTests,
+  resolvePurgeMode,
+} from '../../src/edge/purge-mode.js';
 
 describe('resolvePurgeMode', () => {
   let warn: ReturnType<typeof vi.spyOn>;
@@ -14,10 +18,16 @@ describe('resolvePurgeMode', () => {
     vi.unstubAllEnvs();
   });
 
-  it('defaults to paths when unset or blank', () => {
-    expect(resolvePurgeMode(undefined, true)).toBe('paths');
-    expect(resolvePurgeMode('', true)).toBe('paths');
-    expect(resolvePurgeMode('  ', true)).toBe('paths');
+  it('defaults to keys when unset or blank', () => {
+    expect(resolvePurgeMode(undefined, true)).toBe('keys');
+    expect(resolvePurgeMode('', true)).toBe('keys');
+    expect(resolvePurgeMode('  ', true)).toBe('keys');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('defaults to paths, without a warning, when surrogate keys are off', () => {
+    expect(resolvePurgeMode(undefined, false)).toBe('paths');
+    expect(resolvePurgeMode('', false)).toBe('paths');
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -33,7 +43,7 @@ describe('resolvePurgeMode', () => {
     expect(resolvePurgeMode('keys', false)).toBe('both');
     expect(resolvePurgeMode('keys', false)).toBe('both');
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain('CACHE_SURROGATE_KEYS=on');
+    expect(String(warn.mock.calls[0][0])).toContain('CACHE_SURROGATE_KEYS=off');
   });
 
   it('leaves paths and both alone when surrogate keys are off', () => {
@@ -42,10 +52,11 @@ describe('resolvePurgeMode', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('uses paths, warning once per value, for an unknown value', () => {
-    expect(resolvePurgeMode('tags', true)).toBe('paths');
-    expect(resolvePurgeMode('tags', true)).toBe('paths');
-    expect(resolvePurgeMode('key', true)).toBe('paths');
+  it('uses the default, warning once per value, for an unknown value', () => {
+    expect(resolvePurgeMode('tags', true)).toBe('keys');
+    expect(resolvePurgeMode('tags', true)).toBe('keys');
+    expect(resolvePurgeMode('key', true)).toBe('keys');
+    expect(resolvePurgeMode('key', false)).toBe('paths');
     expect(warn).toHaveBeenCalledTimes(2);
     expect(String(warn.mock.calls[0][0])).toContain('"tags"');
   });
@@ -56,5 +67,18 @@ describe('resolvePurgeMode', () => {
     expect(resolvePurgeMode()).toBe('keys');
     vi.stubEnv('CACHE_SURROGATE_KEYS', 'off');
     expect(resolvePurgeMode()).toBe('both');
+    vi.stubEnv('CACHE_PURGE_MODE', undefined);
+    vi.stubEnv('CACHE_SURROGATE_KEYS', undefined);
+    expect(resolvePurgeMode()).toBe('keys');
+  });
+});
+
+describe('isSurrogateKeysSwitchOn', () => {
+  it('is on unless set to off, ignoring case and surrounding spaces', () => {
+    expect(isSurrogateKeysSwitchOn(undefined)).toBe(true);
+    expect(isSurrogateKeysSwitchOn('')).toBe(true);
+    expect(isSurrogateKeysSwitchOn('on')).toBe(true);
+    expect(isSurrogateKeysSwitchOn('off')).toBe(false);
+    expect(isSurrogateKeysSwitchOn(' OFF ')).toBe(false);
   });
 });

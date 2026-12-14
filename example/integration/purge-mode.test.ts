@@ -201,7 +201,7 @@ describeWithEmulator('CACHE_PURGE_MODE: what reaches the purge endpoint', () => 
       // each write the handler reads the stored revalidations and purges by path any page whose
       // tag was revalidated around when it was added (paths and both), so a revalidation stored
       // before that read is purged a third time, which is not what this test counts. Keys mode
-      // makes no such purge, so it doesn't wait.
+      // makes no such purge and writes no tags.json, so it doesn't wait.
       if (mode !== 'keys') {
         await waitFor('tags.json to list the page', async () => (await tagsMapKeys(instance(), 'skey-posts')).length > 0)
         await sleep(1000)

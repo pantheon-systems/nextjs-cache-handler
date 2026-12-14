@@ -84,6 +84,14 @@ const page = (tags: string[]) => ({
   segmentData: undefined,
 });
 
+// Written for paths mode, the default before keys. Keys mode is set where a test needs it.
+beforeEach(() => {
+  process.env.CACHE_PURGE_MODE = 'paths';
+});
+afterEach(() => {
+  delete process.env.CACHE_PURGE_MODE;
+});
+
 describe('GcsCacheHandler across instances', () => {
   let tempDir: string;
   let serverDistDir: string;

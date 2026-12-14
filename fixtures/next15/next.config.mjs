@@ -8,6 +8,14 @@ const nextConfig = {
   cacheHandler: path.resolve(__dirname, './cache-handler.mjs'),
   cacheMaxMemorySize: 0, // disable default in-memory caching
   outputFileTracingRoot: __dirname,
+  // next.config rewrites for the Surrogate-Key integration tests: which path's keys a rewritten response gets.
+  async rewrites() {
+    return [
+      { source: '/skey-alias/rw', destination: '/api/skey-rw/7' },
+      { source: '/skey-alias/ssr', destination: '/skey-ssr' },
+      { source: '/skey-alias/isr', destination: '/skey/isr' },
+    ];
+  },
 };
 
 export default nextConfig;
