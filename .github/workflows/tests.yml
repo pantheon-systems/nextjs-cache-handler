@@ -120,3 +120,11 @@ jobs:
         env:
           CACHE_GCS_API_ENDPOINT: http://localhost:4443
         run: npm run test:integration -- gcs-deploy
+
+      # What reaches the purge endpoint in each CACHE_PURGE_MODE: example/integration/purge-mode.test.ts.
+      # Its own step: it builds the same app again.
+      - name: Run purge mode integration tests
+        working-directory: ${{ inputs.app }}
+        env:
+          CACHE_GCS_API_ENDPOINT: http://localhost:4443
+        run: npm run test:integration -- purge-mode

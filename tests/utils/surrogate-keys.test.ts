@@ -16,7 +16,10 @@ import {
   pagesRouterTags,
   getSurrogateKeyMetrics,
   flushSurrogateKeyMetrics,
+  lastSentWithKey,
+  rememberSentKeys,
 } from '../../src/utils/surrogate-keys.js';
+import { resetPurgeModeWarningsForTests } from '../../src/edge/purge-mode.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -441,6 +444,68 @@ describe('surrogate-keys capture', () => {
         expect((await surrogateKey(`${base}/p199`))?.split(' ')).toHaveLength(380);
       }
     );
+  });
+
+  describe('keys remembered as sent, for purges of revalidations learned from other processes', () => {
+    afterEach(() => resetPurgeModeWarningsForTests());
+
+    const send = (tags: string[], cacheControl = 's-maxage=60') =>
+      withServer(
+        (_req, res) => {
+          recordResponseTags(tags);
+          res.setHeader('Cache-Control', cacheControl);
+          res.end('ok');
+        },
+        async (base) => {
+          await surrogateKey(`${base}/a`);
+        }
+      );
+
+    it.each(['both', 'keys'])('remembers when each key was last sent in %s mode', async (mode) => {
+      process.env.CACHE_PURGE_MODE = mode;
+      const before = Date.now();
+
+      await send(['posts', 'menu']);
+
+      expect(lastSentWithKey('posts')).toBeGreaterThanOrEqual(before);
+      expect(lastSentWithKey('menu')).toBeGreaterThanOrEqual(before);
+      expect(lastSentWithKey('other')).toBeUndefined();
+    });
+
+    it('remembers nothing in paths mode, which never purges by sent key', async () => {
+      process.env.CACHE_PURGE_MODE = 'paths';
+
+      await send(['posts']);
+
+      expect(lastSentWithKey('posts')).toBeUndefined();
+    });
+
+    it('does not remember the keys of a response the CDN may not store', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+
+      await send(['posts'], 'private, no-store');
+
+      expect(lastSentWithKey('posts')).toBeUndefined();
+    });
+
+    it('forgets the least recently sent keys past a 4 MB heap budget', () => {
+      const state = () => (globalThis as any)[Symbol.for('@pantheon-systems/nextjs-cache-handler/surrogate-keys')];
+      // 20 characters and 80 bytes of overhead: 100 bytes each, so 41,943 fit.
+      const key = (i: number) => `k${String(i).padStart(19, '0')}`;
+      for (let i = 0; i < 30_000; i++) {
+        rememberSentKeys([key(i)], 1);
+      }
+      rememberSentKeys([key(0)], 2); // sent again: now the most recent
+      for (let i = 30_000; i < 50_000; i++) {
+        rememberSentKeys([key(i)], 3);
+      }
+
+      expect(state().sentBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+      expect(state().sent.size).toBe(Math.floor((4 * 1024 * 1024) / 100));
+      expect(lastSentWithKey(key(0))).toBe(2);
+      expect(lastSentWithKey(key(1))).toBeUndefined();
+      expect(lastSentWithKey(key(49_999))).toBe(3);
+    });
   });
 
   describe('remembered keys for shared renders', () => {

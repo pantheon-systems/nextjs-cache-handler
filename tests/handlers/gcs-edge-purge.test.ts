@@ -27,6 +27,7 @@ vi.mock('@google-cloud/storage', () => ({
 import { GcsCacheHandler, resetGcsSharedState, flushGcsTagsMapping } from '../../src/handlers/gcs.js';
 import { PurgeQueue, purgeQueueFor } from '../../src/edge/purge-queue.js';
 import { PURGE_WAIT_MS } from '../../src/edge/edge-cache-clear.js';
+import { resetPurgeModeWarningsForTests } from '../../src/edge/purge-mode.js';
 import { resetBuildPrerenderTagsForTests } from '../../src/utils/build-prerender-tags.js';
 import { writeBuildOutput } from '../helpers/build-output.js';
 
@@ -426,5 +427,178 @@ describe('GcsCacheHandler edge purges on revalidation', () => {
 
       enqueue.mockRestore();
     });
+  });
+
+  describe('CACHE_PURGE_MODE', () => {
+    let warn: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warn.mockRestore();
+      delete process.env.CACHE_PURGE_MODE;
+      delete process.env.CACHE_SURROGATE_KEYS;
+      resetPurgeModeWarningsForTests();
+    });
+
+    const keysMode = () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      process.env.CACHE_SURROGATE_KEYS = 'on';
+    };
+
+    describe('keys', () => {
+      beforeEach(keysMode);
+
+      it('3 tags on 5,000 pages send only their keys, in the first purge and the second', async () => {
+        const pages = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `/page-${from + i}`);
+        tagsMapping = { a: pages(0, 2000), b: pages(2000, 4000), c: pages(3000, 5000) };
+        const handler = newHandler();
+        const findAffectedKeys = vi.spyOn(handler as any, 'findAffectedKeys');
+
+        await handler.revalidateTag(['a', 'b', 'c']);
+
+        expect(findAffectedKeys).not.toHaveBeenCalled();
+        expect(sentPurges()).toEqual({ paths: [], keys: ['a', 'b', 'c'], nukes: 0 });
+        // The purge API takes one key per request.
+        expect(fetch).toHaveBeenCalledTimes(3);
+
+        await flushGcsTagsMapping({ timeoutMs: 5000 });
+        expect(sentPurges()).toEqual({ paths: [], keys: ['a', 'b', 'c'], nukes: 0 });
+        expect(fetch).toHaveBeenCalledTimes(6);
+      });
+
+      it("revalidatePath('/', 'layout') purges the _N_T_/layout key, not the whole site", async () => {
+        await newHandler().revalidateTag('_N_T_/layout');
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/layout'], nukes: 0 });
+
+        await flushGcsTagsMapping({ timeoutMs: 5000 });
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/layout'], nukes: 0 });
+        expect(fetch).toHaveBeenCalledTimes(2);
+      });
+
+      it("revalidatePath purges the path's _N_T_ key, not the path", async () => {
+        tagsMapping = { '_N_T_/blog/post-1': ['/blog/post-1'] };
+
+        await newHandler().revalidateTag('_N_T_/blog/post-1');
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/blog/post-1'], nukes: 0 });
+      });
+
+      it('does not read build prerender tags either', async () => {
+        writeBuildOutput(serverDistDir, {
+          '/tags': { key: 'tags', tags: ['_N_T_/layout', '_N_T_/tags/page', '_N_T_/tags', 'stations'] },
+        });
+
+        await newHandler().revalidateTag('stations');
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['stations'], nukes: 0 });
+      });
+    });
+
+    describe('ISR regeneration', () => {
+      /** Store an App Router entry for `key` carrying `tags` in x-next-cache-tags, as Next writes it. */
+      const storeAppPage = (key: string, tags: string[], kind = 'APP_PAGE') =>
+        newHandler().set(
+          key,
+          { kind, html: '', status: 200, headers: { 'x-next-cache-tags': tags.join(',') } } as any,
+          { tags: [] } as any
+        );
+      const isrTags = ['_N_T_/layout', '_N_T_/isr/layout', '_N_T_/isr/page', '_N_T_/isr', 'posts'];
+
+      it('keys: purges an App Router page by its _N_T_ tag, which covers its RSC variants, and not its path', async () => {
+        keysMode();
+        await storeAppPage('/isr', isrTags);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/isr'], nukes: 0 });
+      });
+
+      it('keys: purges a route handler by its _N_T_ tag', async () => {
+        keysMode();
+        await storeAppPage('/api/feed', ['_N_T_/layout', '_N_T_/api/feed/route', '_N_T_/api/feed'], 'APP_ROUTE');
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/api/feed'], nukes: 0 });
+      });
+
+      it('keys: purges the home page by both tags Next gives it', async () => {
+        keysMode();
+        await storeAppPage('/index', ['_N_T_/layout', '_N_T_/page', '_N_T_/', '_N_T_/index']);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/', '_N_T_/index'], nukes: 0 });
+      });
+
+      it('keys: purges a non-ASCII path by the tag as Next spells it', async () => {
+        keysMode();
+        await storeAppPage('/blog/über', ['_N_T_/layout', '_N_T_/blog/%C3%BCber']);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: [], keys: ['_N_T_/blog/%C3%BCber'], nukes: 0 });
+      });
+
+      it('keys: purges the path when the entry does not carry its _N_T_ tag', async () => {
+        keysMode();
+        await storeAppPage('/isr', ['posts']);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: ['/isr'], keys: [], nukes: 0 });
+      });
+
+      it('keys: still purges a Pages Router page by path, with its data route', async () => {
+        keysMode();
+        await newHandler().set(
+          '/pages-isr/london',
+          { kind: 'PAGES', html: '', pageData: {}, status: 200 } as any,
+          { tags: [] } as any
+        );
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: ['/pages-isr/london'], keys: [], nukes: 0 });
+      });
+
+      it('both: purges an App Router page by path and by its _N_T_ tag', async () => {
+        process.env.CACHE_PURGE_MODE = 'both';
+        process.env.CACHE_SURROGATE_KEYS = 'on';
+        await storeAppPage('/isr', isrTags);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: ['/isr'], keys: ['_N_T_/isr'], nukes: 0 });
+      });
+
+      it('paths: purges an App Router page by path only', async () => {
+        process.env.CACHE_PURGE_MODE = 'paths';
+        await storeAppPage('/isr', isrTags);
+        await settle();
+
+        expect(sentPurges()).toEqual({ paths: ['/isr'], keys: [], nukes: 0 });
+      });
+    });
+
+    it('keys without CACHE_SURROGATE_KEYS=on purges as both: paths and keys', async () => {
+      process.env.CACHE_PURGE_MODE = 'keys';
+      tagsMapping = { posts: ['/blog/a'] };
+
+      await newHandler().revalidateTag('posts');
+
+      expect(sentPurges()).toEqual({ paths: ['/blog/a'], keys: ['posts'], nukes: 0 });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('CACHE_PURGE_MODE=keys needs CACHE_SURROGATE_KEYS=on'));
+    });
+
+    it.each(['paths', 'both'])(
+      '%s purges pages by path, the whole site for _N_T_/layout, and the tags as keys',
+      async (mode) => {
+        process.env.CACHE_PURGE_MODE = mode;
+        process.env.CACHE_SURROGATE_KEYS = 'on';
+        tagsMapping = { posts: ['/blog/a'] };
+
+        await newHandler().revalidateTag('posts');
+        await newHandler().revalidateTag('_N_T_/layout');
+
+        expect(sentPurges()).toEqual({ paths: ['/blog/a'], keys: ['_N_T_/layout', 'posts'], nukes: 1 });
+      }
+    );
   });
 });
