@@ -2,6 +2,54 @@
 
 ## 1.0.0
 
+### Upgrading from 0.x
+
+1.0.0 stops writing the tag-to-keys mapping (`cache/tags/tags.json`). On sites
+with many cached pages, that object could grow to tens of megabytes, every 
+instance read and rewrote it, and instances could run out of memory. To purge 
+the CDN without it, each response now carries its cache tags in `Surrogate-Key`
+, and revalidations purge by key.
+
+The package's exports, options and `next.config` setup are unchanged, so you
+don't need to change code to upgrade. Then:
+
+1. Expect the first deploy of 1.0.0 to purge the whole CDN cache, once: the
+   build it replaces recorded no build key. Later deploys purge only the
+   previous build's responses.
+2. Preload the tag capture, so the requests that start before Next.js loads
+   the cache handler are tagged too. Without it, those responses are sent as
+   `private, no-store`, and a response sent before the module loads carries no
+   keys, so no purge, not even a deploy's, removes it from the CDN:
+
+   ```bash
+   NODE_OPTIONS="--import /path/to/node_modules/@pantheon-systems/nextjs-cache-handler/dist/utils/surrogate-keys.js"
+   ```
+
+   Node.js exits at startup if the file is missing. Use the copy of the
+   package the cache handler imports: with `output: 'standalone'`, the copy in
+   the standalone output, since a deployment may leave out the top-level
+   `node_modules`. See [Cache tags as
+   Surrogate-Key](README.md#cache-tags-as-surrogate-key).
+3. If you call `revalidatePath('/', 'layout')` to clear the whole CDN cache,
+   call `clearEdgeCache()` instead. `revalidatePath('/', 'layout')` now purges
+   the `_N_T_/layout` key, which Pages Router pages served from the response
+   cache and responses whose only keys are the app's own don't carry.
+4. A route handler, API route or `getServerSideProps` page that sets its own
+   `s-maxage` gets the tags of its URL and route, not the tags of the `fetch()`
+   data it read, so `revalidateTag()` of those tags doesn't purge it at the CDN
+   (uncahed from 0.x). Add them to its `Surrogate-Key` header, separated by
+   spaces.
+5. After deploying, read the `[SurrogateKeys] … sent as private, no-store`
+   warnings. Each names a path and the reason the CDN was kept from storing
+   it: tags not valid as keys, tags over the limits, or no tags captured.
+6. On a site that ran out of memory, keep the default `CACHE_PURGE_MODE` 
+   (`keys`). `CACHE_PURGE_MODE` `paths` or `both`, and 
+   `CACHE_SURROGATE_KEYS=off`, write `tags.json` again.
+
+To go back, set `CACHE_PURGE_MODE=paths` and purge the whole CDN cache once
+with `clearEdgeCache()`, since `tags.json` lacks what was cached in keys mode.
+Or deploy 0.14.1, whose deploy purges the whole CDN cache.
+
 ### Changed: what upgrading changes
 
 Revalidations now purge the CDN by key by default, and the tag-to-keys mapping

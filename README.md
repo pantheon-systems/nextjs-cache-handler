@@ -174,6 +174,20 @@ capture module before Next.js:
 NODE_OPTIONS="--import /path/to/node_modules/@pantheon-systems/nextjs-cache-handler/dist/utils/surrogate-keys.js"
 ```
 
+Node.js exits at startup if an `--import` file is missing, so check the path
+against the deploy, and set it only where the server starts (not for the 
+install or the build, which run before the file exists). Preload the copy of 
+the package that the cache handler imports. With `output: 'standalone'`, that 
+is the copy in the standalone output, since a deployment may leave out the 
+top-level `node_modules`. A preloaded copy and the cache handler's copy share 
+one capture, so they must be the same version.
+
+The capture loads with any import of this package, not only the cache handler.
+If the app's cache handler is an earlier version (one Pantheon supplies, for 
+example), importing this version anywhere in the app loads its capture, which 
+finds no tags recorded and, in `keys` mode, sends every CDN-cacheable response 
+from Next.js's response cache as `private, no-store`.
+
 ### Purge modes
 
 `CACHE_PURGE_MODE` chooses what a revalidation purges:
