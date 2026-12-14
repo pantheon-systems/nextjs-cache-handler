@@ -212,6 +212,22 @@ describe('PurgeQueue', () => {
       expect(order).toEqual(['full', 'key']);
     });
 
+    it('a build key purge is sent before key purges waiting ahead of it, and covers no path purge', async () => {
+      const queue = new PurgeQueue(1);
+      const blocker = heldRequest();
+      const order: string[] = [];
+
+      void queue.enqueue('path', '/blocker', blocker.send);
+      const key = queue.enqueue('key', 'posts', async () => (order.push('key'), OK));
+      const path = queue.enqueue('path', '/a', async () => (order.push('path'), OK));
+      const build = queue.enqueueBuildKeyPurge('_NCH_BUILD_0123456789abcdef', async () => (order.push('build'), OK));
+      expect(queue.waitingPathCount).toBe(1);
+      blocker.finish();
+      await Promise.all([key, path, build.settled]);
+
+      expect(order).toEqual(['build', 'key', 'path']);
+    });
+
     it('a full purge in flight does not cover a later path purge', async () => {
       const queue = new PurgeQueue(2);
       const full = heldRequest();
@@ -594,6 +610,19 @@ describe('PurgeQueue', () => {
         expect((await covered).ok).toBe(true);
         expect(full).toHaveBeenCalledTimes(2);
         expect(path).not.toHaveBeenCalled();
+      });
+
+      it('sends a refused build key purge again, giving the refusal as its first answer', async () => {
+        const queue = new PurgeQueue(1);
+        const build = refusedThenFine(1);
+
+        const { firstAnswer, settled } = queue.enqueueBuildKeyPurge('_NCH_BUILD_0123456789abcdef', build);
+        await vi.advanceTimersByTimeAsync(LATENCY_MS);
+        expect(await firstAnswer).toMatchObject({ ok: false, status: 503 });
+
+        await vi.advanceTimersByTimeAsync(1000 + LATENCY_MS);
+        expect((await settled).ok).toBe(true);
+        expect(build).toHaveBeenCalledTimes(2);
       });
 
       it('is sent first, and covers the paths queued behind', async () => {

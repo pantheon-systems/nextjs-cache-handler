@@ -15,11 +15,14 @@ import { createLogger } from '../../utils/logger.js';
 import { recordResponseTags } from '../../utils/surrogate-keys.js';
 import { getEnvironmentPrefix } from '../../utils/environment-prefix.js';
 import { getCacheGenerationId, isBuildPhase } from '../../utils/build-detection.js';
+import { currentBuildKeyMeta } from '../../utils/build-key.js';
 import {
   EdgeCacheClear,
   PURGE_NOT_CONFIRMED,
   PURGE_WAIT_MS,
   createEdgeCacheClearer,
+  previousBuildKeyToPurge,
+  purgeForNewBuild,
   settledWithin,
 } from '../../edge/edge-cache-clear.js';
 import { getSharedBucket, getErrorStatusCode } from '../../utils/gcs-json-object.js';
@@ -174,8 +177,11 @@ export class UseCacheGcsHandler implements UseCacheHandler {
   private async checkBuildInvalidation(): Promise<void> {
     // undefined: none stored. '': not a JSON object, an unknown previous generation.
     let previousBuildId: string | undefined;
+    let previousBuildKey: unknown;
     try {
-      previousBuildId = (await this.buildMetaStore.read())?.buildId;
+      const previous = await this.buildMetaStore.read();
+      previousBuildId = previous?.buildId;
+      previousBuildKey = previous?.buildKey;
     } catch (error) {
       // Not a first run: leave the check, and the stored build, to the retry.
       log.warn('Could not read build metadata; the build check is retried on the next cache read or write:', error);
@@ -191,18 +197,23 @@ export class UseCacheGcsHandler implements UseCacheHandler {
       // before this process serves real traffic. Behind other purges or a
       // pause it may still be waiting to be sent when that wait ends. Only the
       // first answer is waited for: the queue sends a refused purge again.
+      // The previous build's key when it recorded one, so the rest of the CDN cache stays.
       if (this.edgeCacheClearer) {
-        const result =
-          (await settledWithin(this.edgeCacheClearer.nukeCacheWithFirstAnswer().firstAnswer, PURGE_WAIT_MS)) ??
-          PURGE_NOT_CONFIRMED;
+        const sent = purgeForNewBuild(this.edgeCacheClearer, previousBuildKeyToPurge(previousBuildKey));
+        const result = (await settledWithin(sent.firstAnswer, PURGE_WAIT_MS)) ?? PURGE_NOT_CONFIRMED;
         if (!result.success) {
-          log.warn(`Edge cache purge on build invalidation failed: ${result.error}`);
+          const what = sent.key ? `of the previous build's key ${sent.key}` : 'of the whole CDN cache';
+          log.warn(`Edge cache purge ${what} on build invalidation failed: ${result.error}`);
         }
       }
     }
 
     try {
-      await this.buildMetaStore.write({ buildId: this.buildId, timestamp: Date.now() });
+      await this.buildMetaStore.write({
+        buildId: this.buildId,
+        timestamp: Date.now(),
+        ...currentBuildKeyMeta(this.buildId),
+      });
     } catch (error) {
       log.warn('Error writing build meta:', error);
     }
