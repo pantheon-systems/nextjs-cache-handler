@@ -14,6 +14,7 @@ import { getCacheGenerationId, isBuildPhase } from '../utils/build-detection.js'
 import { createLogger, type Logger } from '../utils/logger.js';
 import { loadBuildPrerenderTags, loadBuildTime, NORMALIZED_MTIME_BEFORE } from '../utils/build-prerender-tags.js';
 import type { SharedRevalidationMap } from '../utils/shared-revalidations.js';
+import { parseBuildMeta, type BuildMeta } from '../stores/types.js';
 import { areTagsExpired, getTagRevalidation, nextChecksFetchTags, setTagRevalidation } from '../utils/tags-manifest.js';
 import {
   isRecordingResponseTags,
@@ -86,12 +87,7 @@ export function resetBuildInvalidationCheck(): void {
   buildRecordedAt = null;
 }
 
-export interface BuildMeta {
-  buildId: string;
-  timestamp: number;
-  /** When the build's prerenders were written (see loadBuildTime); absent before 0.13.1. */
-  builtAt?: number;
-}
+export type { BuildMeta } from '../stores/types.js';
 
 /**
  * Abstract base class for cache handlers.
@@ -296,14 +292,9 @@ export abstract class BaseCacheHandler {
     this.onBuildCurrent();
   }
 
-  /** Stored build metadata that isn't valid JSON counts as an unknown previous generation. */
+  /** Stored build metadata that isn't a JSON object counts as an unknown previous generation. */
   protected parseBuildMeta(data: string): BuildMeta {
-    try {
-      return JSON.parse(data) as BuildMeta;
-    } catch {
-      this.log.warn('Stored build metadata is not valid JSON; treating it as a different build');
-      return { buildId: '', timestamp: 0 };
-    }
+    return parseBuildMeta(data, this.log);
   }
 
   /**

@@ -41,6 +41,7 @@ import { lastSentWithKey, pagesRouterTags } from '../utils/surrogate-keys.js';
 import {
   flushSharedRevalidations,
   getSharedRevalidations,
+  getSharedRevalidationsFor,
   resetSharedRevalidationsForTests,
   resolveRevalidationsMaxAgeDays,
   type SharedRevalidations,
@@ -55,6 +56,8 @@ import {
 } from '../utils/site-urls.js';
 import { isBuildPhase } from '../utils/build-detection.js';
 import { toObjectName } from '../utils/object-names.js';
+import { GcsBuildMetaStore } from '../stores/gcs.js';
+import type { BuildMetaStore, RevalidationStore } from '../stores/types.js';
 import { DelayedPurges, type DelayedPurge } from '../utils/delayed-purges.js';
 import {
   MAX_PURGE_RUNS,
@@ -321,6 +324,14 @@ export function resetGcsSharedState(): void {
   resetSharedStorageForTests();
 }
 
+/** Where GcsCacheHandler keeps its shared state other than cache entries and the tags map. */
+export interface GcsCacheHandlerStores {
+  /** Tag revalidations. Default: `cache/tags/revalidations.json` in CACHE_BUCKET. */
+  revalidations?: RevalidationStore;
+  /** The build last recorded as current. Default: `build-meta.json` in CACHE_BUCKET. */
+  buildMeta?: BuildMetaStore;
+}
+
 /**
  * Google Cloud Storage cache handler for production/Pantheon environments.
  * Stores cache entries in a GCS bucket.
@@ -332,7 +343,7 @@ export class GcsCacheHandler extends BaseCacheHandler {
   private readonly fetchCachePrefix: string;
   private readonly routeCachePrefix: string;
   private readonly imageCachePrefix: string;
-  private readonly buildMetaKey: string;
+  private readonly buildMetaStore: BuildMetaStore;
   private readonly cleanupJobKey: string;
   private readonly cleanupRemovalsKey: string;
   private readonly cleanup: RouteCacheCleanup;
@@ -343,7 +354,8 @@ export class GcsCacheHandler extends BaseCacheHandler {
   private readonly revalidations: SharedRevalidations;
   private readonly site: SiteUrlConfig;
 
-  constructor(context: FileSystemCacheContext) {
+  /** Next.js passes only `context`; `stores` replaces the GCS defaults, as tests do. */
+  constructor(context: FileSystemCacheContext, stores: GcsCacheHandlerStores = {}) {
     super(context, 'GcsCacheHandler');
 
     const bucketName = process.env.CACHE_BUCKET;
@@ -361,7 +373,8 @@ export class GcsCacheHandler extends BaseCacheHandler {
     this.fetchCachePrefix = `${envPrefix}fetch-cache/`;
     this.routeCachePrefix = `${envPrefix}route-cache/`;
     this.imageCachePrefix = `${envPrefix}image-cache/`;
-    this.buildMetaKey = `${envPrefix}build-meta.json`;
+    this.buildMetaStore =
+      stores.buildMeta ?? new GcsBuildMetaStore(this.bucket, `${envPrefix}build-meta.json`, this.log);
     // Outside route-cache/, so the clean-up's own listing never includes it.
     this.cleanupJobKey = `${envPrefix}route-cache-cleanup.json`;
     this.cleanupRemovalsKey = `${envPrefix}route-cache-cleanup-removals.json`;
@@ -370,7 +383,9 @@ export class GcsCacheHandler extends BaseCacheHandler {
 
     this.edgeCacheClearer = createEdgeCacheClearer();
     this.site = loadSiteUrlConfig(context?.serverDistDir);
-    this.revalidations = getSharedRevalidations(bucketName, this.tagsBucket, `${this.tagsPrefix}revalidations.json`);
+    this.revalidations = stores.revalidations
+      ? getSharedRevalidationsFor(stores.revalidations)
+      : getSharedRevalidations(bucketName, this.tagsBucket, `${this.tagsPrefix}revalidations.json`);
 
     // The buffer is per process, so it keeps the first handler's clearer and site config.
     const { revalidations, edgeCacheClearer, site } = this;
@@ -572,24 +587,11 @@ export class GcsCacheHandler extends BaseCacheHandler {
   // ============================================================================
 
   protected async readBuildMeta(): Promise<BuildMeta | null> {
-    let data: Buffer;
-    try {
-      [data] = await (await this.bucket).file(this.buildMetaKey).download();
-    } catch (error) {
-      if (isNotFound(error)) {
-        return null;
-      }
-      throw error;
-    }
-    return this.parseBuildMeta(data.toString());
+    return this.buildMetaStore.read();
   }
 
   protected async writeBuildMeta(meta: BuildMeta): Promise<void> {
-    const file = (await this.bucket).file(this.buildMetaKey);
-    await file.save(JSON.stringify(meta), {
-      resumable: false,
-      metadata: { contentType: 'application/json' },
-    });
+    await this.buildMetaStore.write(meta);
   }
 
   /**
