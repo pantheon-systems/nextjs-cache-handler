@@ -49,6 +49,30 @@ describe('FileCacheHandler', () => {
       const content = JSON.parse(fs.readFileSync(tagsFile, 'utf-8'));
       expect(content).toEqual({});
     });
+
+    it('should not overwrite an existing tags.json file', async () => {
+      const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
+      const existing = { posts: ['/blog'] };
+      fs.writeFileSync(tagsFile, JSON.stringify(existing), 'utf-8');
+
+      const nextHandler = new FileCacheHandler({} as any);
+      await nextHandler.get('non-existent-key');
+
+      const content = JSON.parse(fs.readFileSync(tagsFile, 'utf-8'));
+      expect(content).toEqual(existing);
+    });
+
+    it('should not follow a dangling symlink at tags.json', async () => {
+      const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
+      const targetFile = path.join(tempDir, 'outside.json');
+      fs.rmSync(tagsFile, { force: true });
+      fs.symlinkSync(targetFile, tagsFile);
+
+      const nextHandler = new FileCacheHandler({} as any);
+      await nextHandler.get('non-existent-key');
+
+      expect(fs.existsSync(targetFile)).toBe(false);
+    });
   });
 
   describe('get/set operations', () => {
