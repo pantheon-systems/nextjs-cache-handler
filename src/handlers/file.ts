@@ -81,9 +81,7 @@ export class FileCacheHandler extends BaseCacheHandler {
 
   protected async initializeTagsMapping(): Promise<void> {
     try {
-      if (!fs.existsSync(this.tagsMapFile)) {
-        fs.writeFileSync(this.tagsMapFile, JSON.stringify({}, null, 2), 'utf-8');
-      }
+      fs.writeFileSync(this.tagsMapFile, JSON.stringify({}, null, 2), { encoding: 'utf-8', flag: 'wx' });
     } catch {
       // Ignore the failure. The first write creates the tags mapping
     }

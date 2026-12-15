@@ -49,6 +49,18 @@ describe('FileCacheHandler', () => {
       const content = JSON.parse(fs.readFileSync(tagsFile, 'utf-8'));
       expect(content).toEqual({});
     });
+
+    it('should not overwrite an existing tags.json file', async () => {
+      const tagsFile = path.join(tempDir, '.next', 'cache', 'tags', 'tags.json');
+      const existing = { posts: ['/blog'] };
+      fs.writeFileSync(tagsFile, JSON.stringify(existing), 'utf-8');
+
+      const nextHandler = new FileCacheHandler({} as any);
+      await nextHandler.get('non-existent-key');
+
+      const content = JSON.parse(fs.readFileSync(tagsFile, 'utf-8'));
+      expect(content).toEqual(existing);
+    });
   });
 
   describe('get/set operations', () => {
